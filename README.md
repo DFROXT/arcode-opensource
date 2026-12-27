@@ -58,6 +58,26 @@ Arcode now ships the same hands-free reset stack as the Open Ghost build:
 - Auto-continue: affected chats are queued, reloaded after the app restarts, and continued automatically.
 - Bottom-left Reset limit / Auto-rotate toolbar, IPv6 egress lane, service.json mirror, firewall guard and autostart.
 
+### Auto-update from GitHub
+
+The bottom-left toolbar carries a rainbow-striped **Update** button next to
+**Community** — animated pride stripes, live download percent, and a glow
+when an update is downloaded and verified. Click it to:
+
+- Check the latest release on [`e2sy/arcode-opensource`](https://github.com/e2sy/arcode-opensource/releases/latest) from inside the app.
+- Download the right asset for your platform (Windows setup `.exe`, Linux
+  portable `.tar.gz`) with a live progress percentage.
+- Verify the file's SHA-256 against `SHA256SUMS.txt` / the release API digest
+  before anything runs.
+- Install the whole app automatically: silent in-place NSIS setup on Windows
+  with relaunch, or a detached extract-and-relaunch helper on Linux. Chats and
+  settings are kept.
+
+The main process also auto-checks at startup and every 6 hours
+(`src/desktop/out/main/arcode-github-update.js`), offers **Install & Restart**
+once per version, and exposes `Check for Updates…` in the Help menu. All
+checks, downloads and installs are covered by `scripts/test-github-update.mjs`.
+
 ### Community
 
 The **Community** button in the bottom-left toolbar opens the in-app panel with

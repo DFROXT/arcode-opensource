@@ -5,6 +5,23 @@ application's own version scheme (see `app/VERSION`).
 
 ## [Unreleased]
 
+### Added
+
+- **GitHub auto-update** (`src/desktop/out/main/arcode-github-update.js`,
+  `arcode-update-core.js`). Checks `e2sy/arcode-opensource` latest release,
+  picks the platform asset, verifies SHA-256 against `SHA256SUMS.txt` or the
+  release digest, downloads with progress, and installs the whole app:
+  silent in-place NSIS setup + relaunch on Windows, detached tar
+  extract-and-relaunch helper on Linux. Auto-checks on startup and every 6
+  hours, prompts **Install & Restart** once per version, and wires
+  `Check for Updates…` in the Help menu.
+- **Pride Update button** in the bottom-left toolbar: animated six-stripe
+  rainbow gradient, shimmer sweep, live percent while downloading, glow when
+  the update is verified, and retry state on failure. Preload exposes
+  `checkForUpdate` / `openUpdateRelease` alongside the existing update bridge.
+- `scripts/test-github-update.mjs` covers version comparison, checksum and
+  asset selection, and main/preload/toolbar wiring.
+
 ### Changed
 
 - **Community invite** updated to <https://discord.gg/b3dtm7jNN> in the in-app

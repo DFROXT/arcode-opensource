@@ -192,6 +192,61 @@
     .acd-arrow { flex: 0 0 auto; font-size: 11px; color: #77748f; }
     .acd-foot { margin-top: 10px; text-align: center; font-size: 10px; color: #77748f; }
     @media (prefers-reduced-motion: reduce) { #acd-panel.open { animation: none; } }
+
+    /* GitHub auto-update button — animated pride stripes */
+    #ui-btn-update {
+      position: relative;
+      display: inline-flex; align-items: center; gap: 6px;
+      height: 30px; padding: 0 12px 0 9px;
+      border: 0; border-radius: 8px;
+      color: #fff; font: inherit; font-size: 12px; font-weight: 700;
+      letter-spacing: .01em; line-height: 1; white-space: nowrap;
+      text-shadow: 0 1px 2px rgba(0, 0, 0, .45);
+      background: linear-gradient(100deg, #e40303 0%, #ff8c00 17%, #ffed00 33%, #008026 50%, #24408e 67%, #732982 83%, #e40303 100%);
+      background-size: 260% 100%;
+      animation: pride-stripes 3.4s linear infinite, pride-glow 2.6s ease-in-out infinite;
+      box-shadow: 0 0 0 1px rgba(255, 255, 255, .22) inset, 0 3px 10px rgba(228, 3, 3, .3), 0 0 12px rgba(115, 41, 130, .35);
+      overflow: hidden;
+    }
+    #ui-btn-update::after {
+      content: "";
+      position: absolute; inset: 0;
+      background: linear-gradient(115deg, transparent 30%, rgba(255, 255, 255, .42) 50%, transparent 70%);
+      transform: translateX(-120%);
+      animation: pride-shine 2.8s ease-in-out infinite;
+      pointer-events: none;
+    }
+    #ui-btn-update:hover { filter: brightness(1.08) saturate(1.12); }
+    #ui-btn-update:active { transform: translateY(1px); }
+    #ui-btn-update[data-state="busy"] { cursor: wait; animation-duration: 1.2s, 1.4s; }
+    #ui-btn-update[data-state="ready"] { box-shadow: 0 0 0 2px #fff inset, 0 0 16px rgba(255, 237, 0, .75); }
+    #ui-btn-update[data-state="error"] { filter: saturate(.65); }
+    #ui-btn-update .acu-label { position: relative; z-index: 1; }
+    #ui-btn-update .acu-ico {
+      position: relative; z-index: 1;
+      display: inline-flex; align-items: center; justify-content: center;
+      width: 16px; height: 16px; border-radius: 50%;
+      background: rgba(0, 0, 0, .28); font-size: 11px; font-weight: 800;
+    }
+    #ui-btn-update[data-state="busy"] .acu-ico { animation: pride-spin 1s linear infinite; }
+    @keyframes pride-stripes {
+      0% { background-position: 0% 50%; }
+      100% { background-position: 260% 50%; }
+    }
+    @keyframes pride-glow {
+      0%, 100% { box-shadow: 0 0 0 1px rgba(255, 255, 255, .22) inset, 0 3px 10px rgba(228, 3, 3, .3), 0 0 12px rgba(115, 41, 130, .3); }
+      50% { box-shadow: 0 0 0 1px rgba(255, 255, 255, .3) inset, 0 4px 12px rgba(255, 140, 0, .42), 0 0 18px rgba(36, 64, 142, .48); }
+    }
+    @keyframes pride-shine {
+      0%, 55% { transform: translateX(-120%); }
+      100% { transform: translateX(140%); }
+    }
+    @keyframes pride-spin { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
+    @media (prefers-reduced-motion: reduce) {
+      #ui-btn-update { animation: none; background-position: 35% 50%; }
+      #ui-btn-update::after { animation: none; display: none; }
+      #ui-btn-update[data-state="busy"] .acu-ico { animation: none; }
+    }
   `;
   document.head.appendChild(style);
 
@@ -224,6 +279,9 @@
         <span class="oc-autojb-switch" aria-hidden="true"><span class="oc-autojb-thumb"></span></span>
       </button>
     </div>
+    <button type="button" id="ui-btn-update" data-state="idle" title="Check GitHub for a newer Arcode build and update automatically">
+      <span class="acu-ico" aria-hidden="true">↻</span><span class="acu-label" id="ui-update-label">Update</span>
+    </button>
     <button type="button" id="ui-btn-community" aria-haspopup="dialog" aria-expanded="false" title="Community — Discord server and developer links">
       <span class="acd-mini" aria-hidden="true">DC</span><span>Community</span>
     </button>
@@ -234,6 +292,180 @@
   const resetLabel = document.getElementById("ui-reset-label");
   const autoBtn = document.getElementById("ui-chk-auto");
   const communityBtn = document.getElementById("ui-btn-community");
+  const updateBtn = document.getElementById("ui-btn-update");
+  const updateLabel = document.getElementById("ui-update-label");
+
+  let updateState = "idle";
+  let updateBusy = false;
+  let updateVersion = "";
+  let updatePercent = 0;
+  let updateError = "";
+  let updateReady = false;
+  let updateTimer = null;
+
+  function renderUpdate() {
+    if (!updateBtn) return;
+    let state = "idle";
+    let label = "Update";
+    let title = "Check GitHub for a newer Arcode build and update automatically";
+    if (updateBusy) {
+      state = "busy";
+      if (updatePercent > 0 && updatePercent < 100) {
+        label = `Updating ${updatePercent}%`;
+        title = `Downloading Arcode ${updateVersion || "update"} — ${updatePercent}%`;
+      } else {
+        label = "Checking…";
+        title = "Checking GitHub for updates…";
+      }
+    } else if (updateReady) {
+      state = "ready";
+      label = updateVersion ? `Install v${updateVersion}` : "Install update";
+      title = updateVersion
+        ? `Arcode ${updateVersion} is downloaded and verified — click to install and restart`
+        : "Update downloaded and verified — click to install and restart";
+    } else if (updateError) {
+      state = "error";
+      label = "Retry update";
+      title = `Update failed: ${updateError}`;
+    }
+    updateBtn.dataset.state = state;
+    updateLabel.textContent = label;
+    updateBtn.title = title;
+    updateBtn.setAttribute("aria-busy", updateBusy ? "true" : "false");
+  }
+
+  async function refreshUpdateStatus() {
+    if (!hasIPC || !window.electron.updateStatus) return;
+    try {
+      const st = await window.electron.updateStatus();
+      if (!st) return;
+      if (st.ready) {
+        updateReady = true;
+        updateVersion = st.version || updateVersion;
+        updateError = "";
+      } else if (st.downloading) {
+        updateBusy = true;
+        updatePercent = Number(st.percent) || 0;
+        updateVersion = st.version || updateVersion;
+      } else {
+        updateReady = false;
+        updateBusy = false;
+        updatePercent = 0;
+        updateError = st.error || updateError;
+      }
+      if (st.latest && st.currentVersion) {
+        updateBtn.title = `Arcode v${st.currentVersion} — latest on GitHub: v${st.latest}`;
+      }
+    } catch {}
+    renderUpdate();
+  }
+
+  async function installVerifiedUpdate() {
+    updateBusy = true;
+    updatePercent = 0;
+    updateError = "";
+    renderUpdate();
+    showToast("Installing update — Arcode will restart…", 8000);
+    try {
+      const res = await window.electron.installUpdate();
+      if (!res || res.ok === false) {
+        updateBusy = false;
+        updateReady = false;
+        updateError = (res && res.message) || "install failed";
+        renderUpdate();
+        showToast("Update failed: " + updateError, 10000);
+        return false;
+      }
+      updateBusy = true;
+      updatePercent = 100;
+      renderUpdate();
+      return true;
+    } catch (err) {
+      updateBusy = false;
+      updateReady = false;
+      updateError = err && err.message ? err.message : String(err);
+      renderUpdate();
+      showToast("Update failed: " + updateError, 10000);
+      return false;
+    }
+  }
+
+  async function runUpdateCheck(opts = {}) {
+    if (!hasIPC) {
+      window.open("https://github.com/e2sy/arcode-opensource/releases/latest", "_blank", "noopener");
+      return;
+    }
+    if (updateBusy) return;
+    updateBusy = true;
+    updatePercent = 0;
+    updateError = "";
+    renderUpdate();
+    try {
+      const res = await window.electron.checkForUpdate({ force: opts.force !== false });
+      const status = res && res.status;
+      if (status === "ready") {
+        updateBusy = false;
+        updateReady = true;
+        updateVersion = (res && res.version) || updateVersion;
+        updatePercent = 100;
+        renderUpdate();
+        if (opts.install !== false) await installVerifiedUpdate();
+        else showToast(`Arcode ${updateVersion} is ready — click the Update button to install.`, 6000);
+        return;
+      }
+      updateBusy = false;
+      if (status === "up-to-date") {
+        updateReady = false;
+        updateError = "";
+        renderUpdate();
+        showToast(`You're on the latest version (v${(res && res.version) || "current"}).`, 4500);
+        return;
+      }
+      updateReady = false;
+      updateError = (res && res.message) || "update check failed";
+      renderUpdate();
+      showToast("Update check failed — " + updateError, 9000);
+    } catch (err) {
+      updateBusy = false;
+      updateError = err && err.message ? err.message : String(err);
+      renderUpdate();
+      showToast("Update check failed — " + updateError, 9000);
+    }
+  }
+
+  if (updateBtn) {
+    updateBtn.addEventListener("click", () => {
+      if (updateBusy) return;
+      if (updateReady) {
+        if (window.electron && window.electron.openUpdateRelease && !updateVersion) {
+          window.electron.openUpdateRelease().catch(() => {});
+          return;
+        }
+        installVerifiedUpdate();
+        return;
+      }
+      runUpdateCheck({ force: true, install: true });
+    });
+    if (hasIPC && window.electron.onUpdateReady) {
+      window.electron.onUpdateReady((info) => {
+        updateReady = true;
+        updateBusy = false;
+        updateVersion = (info && info.version) || updateVersion;
+        updateError = "";
+        renderUpdate();
+        showToast(`Arcode ${updateVersion} update downloaded — click Install to restart.`, 7000);
+      });
+    }
+    if (hasIPC && window.electron.onUpdateProgress) {
+      window.electron.onUpdateProgress((info) => {
+        updateBusy = true;
+        updatePercent = Math.max(0, Math.min(100, Number(info && info.percent) || 0));
+        updateVersion = (info && info.version) || updateVersion;
+        renderUpdate();
+      });
+    }
+    refreshUpdateStatus();
+  }
 
   function render() {
     resetBtn.disabled = busy;
