@@ -19,6 +19,7 @@ One download. One launch. Straight to the bench.
 [![Downloads](https://img.shields.io/github/downloads/e2sy/arcode-opensource/total?color=brightgreen)](https://github.com/e2sy/arcode-opensource/releases)
 [![Stars](https://img.shields.io/github/stars/e2sy/arcode-opensource?color=yellow)](https://github.com/e2sy/arcode-opensource/stargazers)
 [![Discussions](https://img.shields.io/github/discussions/e2sy/arcode-opensource?color=blueviolet)](https://github.com/e2sy/arcode-opensource/discussions)
+[![Discord](https://img.shields.io/badge/Discord-Arcode%20Community-5865F2?logo=discord&logoColor=white)](https://discord.gg/b3dtm7jNN)
 
 **[Download](#download)** &nbsp;·&nbsp; **[Quick start](#quick-start)** &nbsp;·&nbsp; **[Feature tour](#feature-tour)** &nbsp;·&nbsp; **[What's new](#whats-new)** &nbsp;·&nbsp; **[Build from source](#build-from-source)** &nbsp;·&nbsp; **[FAQ](#faq)** &nbsp;·&nbsp; **[Docs](#documentation)**
 
@@ -62,7 +63,7 @@ Arcode now ships the same hands-free reset stack as the Open Ghost build:
 The **Community** button in the bottom-left toolbar opens the in-app panel with
 the Discord server invite, developer profile and links:
 
-- Discord: [discord.gg/Rk66PWavc](https://discord.gg/Rk66PWavc)
+- Discord: [discord.gg/b3dtm7jNN](https://discord.gg/b3dtm7jNN)
 - X / Twitter: [@mayankbhaskarr](https://x.com/mayankbhaskarr)
 - YouTube: [@mayankforge](https://www.youtube.com/@mayankforge)
 - Telegram: [@ExploitArc](https://t.me/ExploitArc)
@@ -202,6 +203,38 @@ reputation prompt on first launch. Compare the file's SHA-256 with
 set `ARCODE_SIGN_THUMBPRINT` or `ARCODE_SIGN_PFX` and `package-release.ps1`
 signs the launcher and installer — the certificate routes and the full
 pipeline are in [`docs/CODE-SIGNING.md`](docs/CODE-SIGNING.md).
+
+### Antivirus flags on the release files?
+
+Arcode is **not malware**. The release contains no keylogger, stealer, miner,
+ransomware or backdoor — the app is an Electron shell around the open-source
+OpenCode engine, and every byte of `src/desktop` is readable in this repo. The
+download is a bundled Electron runtime + packed Node engines, which is a
+common false-positive shape for Defender, Chrome Safe Browsing, SmartScreen
+and third-party scanners:
+
+- unsigned binaries from a new publisher have no SmartScreen reputation yet;
+- the launcher and the Tor / WireProxy helpers bundle network code that
+  heuristic engines score as generic "PUA" or "HackTool" for no other reason;
+- packed Electron apps (ASAR + node_modules) trigger packer detection.
+
+Verify instead of guessing:
+
+1. Compare the SHA-256 of what you downloaded against
+   [`SHA256SUMS.txt`](https://github.com/e2sy/arcode-opensource/releases/latest/download/SHA256SUMS.txt):
+   `Get-FileHash .\arcode-opensource-setup.exe -Algorithm SHA256` on Windows,
+   `sha256sum <file>` on Linux.
+2. Check the hash matches the one in the GitHub release notes for that tag.
+3. `scripts/verify.ps1` / `scripts/verify-linux.sh` and
+   `node scripts/check-repo.mjs` confirm source parity and that no license
+   gate or hidden layer is active.
+4. If you still don't trust the binary, build it from source with
+   `scripts/build.ps1` or `scripts/build-linux.sh` — the scripts in this repo
+   produce the same tree.
+
+If a scanner blocks the file, add an exclusion or report the hash as a false
+positive to the vendor; discussions and false-positive reports happen in the
+Discord: **[discord.gg/b3dtm7jNN](https://discord.gg/b3dtm7jNN)**.
 
 ### Linux x64 / arm64
 
@@ -463,6 +496,14 @@ The release binaries are unsigned, so SmartScreen shows a reputation prompt
 for a new publisher. Compare the file's SHA-256 with `SHA256SUMS.txt`.
 [`docs/CODE-SIGNING.md`](docs/CODE-SIGNING.md) explains the prompt and the
 signing pipeline.
+
+**Is this a virus? Why does my antivirus flag it?**
+No. Arcode is an Electron shell around the open-source OpenCode engine with
+readable source in `src/desktop`, no license phone-home, and no hidden
+component. Unsigned fresh binaries, the bundled Tor/WireProxy helpers and the
+packed Electron tree trip generic heuristics. Verify the SHA-256 against
+`SHA256SUMS.txt` (or rebuild from source); see
+[Antivirus flags](#antivirus-flags-on-the-release-files).
 
 More answers: [`docs/FAQ.md`](docs/FAQ.md) and [`docs/TROUBLESHOOTING.md`](docs/TROUBLESHOOTING.md).
 

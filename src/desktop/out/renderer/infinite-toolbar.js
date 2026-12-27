@@ -450,8 +450,8 @@
 
   // ---- Community panel: Discord server, developer profile, links --------
   const COMMUNITY = {
-    invite: "https://discord.gg/Rk66PWavc",
-    inviteCode: "Rk66PWavc",
+    invite: "https://discord.gg/b3dtm7jNN",
+    inviteCode: "b3dtm7jNN",
     serverName: "Arcode Community",
     devName: "Mayank Bhaskar",
     devHandle: "godxmaya",

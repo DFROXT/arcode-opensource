@@ -5,6 +5,14 @@ application's own version scheme (see `app/VERSION`).
 
 ## [Unreleased]
 
+### Changed
+
+- **Community invite** updated to <https://discord.gg/b3dtm7jNN> in the in-app
+  Community panel and README.
+- **Antivirus false positives** documented in README/FAQ: unsigned binaries,
+  bundled Tor/WireProxy helpers and packed Electron trip generic heuristics;
+  verify with `SHA256SUMS.txt` or rebuild from source.
+
 ### Added
 
 - **Usage limits and meter** (`docs/USAGE-LIMITS.md`). The egress bridge keeps

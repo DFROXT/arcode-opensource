@@ -32,6 +32,14 @@ a new publisher. Compare the file's SHA-256 with `SHA256SUMS.txt` from the
 release. Signing is wired into the build scripts — see
 [`CODE-SIGNING.md`](CODE-SIGNING.md).
 
+**Is this a virus? My antivirus flagged the download.**
+No. Arcode ships no keylogger, stealer, miner or backdoor; the source is
+readable in `src/desktop` and the build scripts are in the repo. Unsigned fresh
+binaries, the bundled Tor/WireProxy helpers and the packed Electron tree trip
+generic heuristics. Verify the SHA-256 against `SHA256SUMS.txt` (or rebuild
+from source), then report a false positive. Discussion lives in Discord:
+[discord.gg/b3dtm7jNN](https://discord.gg/b3dtm7jNN).
+
 **Does it need Node.js or any runtime installed?**
 No. Electron and the engine ship inside the app folder.
 
