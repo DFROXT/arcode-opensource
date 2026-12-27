@@ -23,7 +23,10 @@ $release = Join-Path $Root 'release'
 $launcher = Join-Path $app 'arcode.exe'
 if (-not (Test-Path $launcher)) { throw "runtime missing: $launcher" }
 
-$version = (Get-Content (Join-Path $app 'VERSION') -Raw).Trim()
+$versionFile = Join-Path $app 'VERSION'
+if (-not (Test-Path -LiteralPath $versionFile)) { throw "version file missing: $versionFile" }
+$version = (Get-Content -LiteralPath $versionFile -Raw).Trim()
+if ([string]::IsNullOrWhiteSpace($version)) { throw "version file is empty: $versionFile" }
 New-Item -ItemType Directory -Force -Path $release | Out-Null
 
 # Signing is opt-in. Set ARCODE_SIGN_THUMBPRINT (store cert) or
@@ -72,23 +75,44 @@ try {
 }
 
 if ($signing) {
-    $releaseExes = Get-ChildItem -LiteralPath $release -File -Filter '*.exe' | Sort-Object Name
-    foreach ($exe in $releaseExes) {
+    # Sign only the executables this run owns, never stale exes left behind.
+    $ownedExes = @()
+    $setupExe = Join-Path $release 'arcode-opensource-setup.exe'
+    if (Test-Path -LiteralPath $setupExe) { $ownedExes += (Get-Item -LiteralPath $setupExe) }
+    foreach ($exe in $ownedExes) {
         Write-Host ("Signing release exe: " + $exe.Name)
         Invoke-SignOne -Target $exe.FullName
     }
 }
 
-$files = Get-ChildItem -LiteralPath $release -File |
-    Where-Object { $_.Extension -eq '.zip' -or $_.Extension -eq '.exe' } |
-    Sort-Object Name
-
-$lines = @()
-foreach ($f in $files) {
-    $hash = (Get-FileHash -LiteralPath $f.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
-    $lines += ("{0}  {1}" -f $hash, $f.Name)
-    Write-Host ("  {0}  {1} ({2:N1} MB)" -f $hash, $f.Name, ($f.Length / 1MB))
+$sumsPath = Join-Path $release 'SHA256SUMS.txt'
+$sums = [ordered]@{}
+if (Test-Path -LiteralPath $sumsPath) {
+    foreach ($line in (Get-Content -LiteralPath $sumsPath)) {
+        if ($line -match '^([0-9a-fA-F]{64})  (.+)$') {
+            $name = $Matches[2].Trim()
+            # Keep other platform artifacts' entries, but recompute everything
+            # this Windows run produced (zip + setup exe) from disk.
+            if (Test-Path -LiteralPath (Join-Path $release $name)) {
+                $sums[$name] = $Matches[1].ToLowerInvariant()
+            }
+        }
+    }
 }
-Set-Content -LiteralPath (Join-Path $release 'SHA256SUMS.txt') -Value $lines -Encoding ASCII
+
+$produced = @($zip)
+$setup = Join-Path $release 'arcode-opensource-setup.exe'
+if (Test-Path -LiteralPath $setup) { $produced += $setup }
+foreach ($f in $produced) {
+    if (-not (Test-Path -LiteralPath $f)) { continue }
+    $item = Get-Item -LiteralPath $f
+    $hash = (Get-FileHash -LiteralPath $item.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+    $sums[$item.Name] = $hash
+    Write-Host ("  {0}  {1} ({2:N1} MB)" -f $hash, $item.Name, ($item.Length / 1MB))
+}
+
+$lines = @($sums.Keys | Sort-Object | ForEach-Object { "{0}  {1}" -f $sums[$_], $_ })
+# Write LF-only so the Linux packager's merge parser sees clean filenames.
+[System.IO.File]::WriteAllText($sumsPath, (($lines -join "`n") + "`n"), [System.Text.Encoding]::ASCII)
 
 Write-Host ("ARCHIVE: " + $zip)

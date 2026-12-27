@@ -33,10 +33,8 @@ function Find-Tool([string]$Name) {
 $cc = Find-Tool 'clang.exe'
 if (-not $cc) { $cc = Find-Tool 'gcc.exe' }
 if (-not $cc) {
-    if (Test-Path -LiteralPath $Out) {
-        Write-Host ("no C compiler found; keeping existing launcher {0}" -f $Out)
-        exit 0
-    }
+    # A missing compiler is a build failure: silently keeping a stale exe
+    # shipped an old launcher and masked the broken toolchain.
     throw 'No C compiler found (clang.exe or gcc.exe required)'
 }
 
@@ -57,7 +55,10 @@ try {
         Push-Location $Root
         try {
             & $windres -i 'launcher\windows\arcode.rc' -O coff -o $res
-            if ($LASTEXITCODE -eq 0 -and (Test-Path -LiteralPath $res)) { $extra += $res }
+            if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $res)) {
+                throw "windres failed with exit code $LASTEXITCODE"
+            }
+            $extra += $res
         } finally {
             Pop-Location
         }

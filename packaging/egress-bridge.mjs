@@ -2419,7 +2419,11 @@ async function compatApiResponse(method, url, upstreamUrl, authHeader) {
     if (pathname === '/api/experimental/machine') {
       return { status: 403, body: { _tag: 'ForbiddenError', message: 'Machines are disabled; enable experimental.machines' } }
     }
-    if (pathname === '/api/worktree') return { status: 200, body: located([]) }
+    if (pathname === '/api/worktree') {
+      // The renderer decodes /api/worktree as a raw Worktree.List array;
+      // wrapping it in {location,data} leaves items non-array and crashes.
+      return { status: 200, body: [] }
+    }
     if (pathname === '/api/experimental/voice/models') return { status: 200, body: located([]) }
 
     const agentMatch = /^\/api\/agent\/([^/]+)$/.exec(pathname)
@@ -2783,9 +2787,11 @@ function proxyToEngine(req, res, upstreamUrl, body, authHeader) {
       }
 
       const compatTarget = target.pathname.startsWith('/api/') || target.pathname.startsWith('/auth/')
-      if (compatTarget && isHtmlResponse(upstream)) {
-        // Stock engine SPA fallback: answer with compat JSON instead of
-        // letting the renderer throw UnsupportedContentType: text/html.
+      const bareNotFound = upstream.statusCode === 404 && !upstream.headers['content-type']
+      if (compatTarget && (isHtmlResponse(upstream) || bareNotFound)) {
+        // Stock engine SPA fallbacks return HTML and pinned engines return a
+        // bare 404 for unknown API routes; both become compat JSON instead of
+        // letting the renderer throw UnsupportedContentType.
         upstream.resume()
         compatApiResponse(req.method ?? 'GET', target, upstreamUrl, authHeader)
           .then((result) => respondCompat(res, result))
@@ -2818,6 +2824,116 @@ function proxyToEngine(req, res, upstreamUrl, body, authHeader) {
   forwarded.end()
 }
 
+// Engines built on Bun reject socks5h:// proxy values in the environment
+// ("UnsupportedProxyProtocol"). The bridge instead exposes a loopback HTTP
+// proxy whose dial path follows the active lane on every connection, and the
+// engine only ever receives that plain http:// URL.
+let engineRelay = null
+
+function dialViaLane(laneUrl, host, port) {
+  if (!laneUrl) {
+    return new Promise((resolve, reject) => {
+      let socket
+      try { socket = net.connect(port, host) } catch (err) { reject(err); return }
+      const fail = (err) => { try { socket.destroy() } catch {}; reject(err) }
+      socket.once('error', fail)
+      socket.once('connect', () => {
+        socket.off('error', fail)
+        socket.on('error', () => {})
+        resolve(socket)
+      })
+    })
+  }
+  if (/^socks5h?:/i.test(laneUrl)) return connectViaSocks5(laneUrl, host, port)
+  if (/^https?:/i.test(laneUrl)) return connectViaHttpProxy(laneUrl, host, port)
+  return Promise.reject(new Error('Unsupported lane URL'))
+}
+
+function ensureEngineRelay(getLane) {
+  if (engineRelay) return Promise.resolve(engineRelay)
+  return new Promise((resolve, reject) => {
+    const srv = http.createServer((req, res) => {
+      res.on('error', () => {})
+      let target
+      try { target = new URL(req.url) } catch { sendJson(res, 400, { error: 'bad proxy request' }); return }
+      if (target.protocol !== 'http:') { sendJson(res, 400, { error: 'absolute-form http only' }); return }
+      const host = bareHost(target.hostname)
+      const port = Number(target.port || 80)
+      const headers = { ...req.headers }
+      delete headers['proxy-connection']
+      headers.host = target.host
+      headers.connection = 'close'
+      let forwarded
+      try {
+        forwarded = http.request({
+          hostname: host,
+          port,
+          path: target.pathname + target.search,
+          method: req.method,
+          headers,
+          createConnection: (_opts, cb) => {
+            dialViaLane(getLane(), host, port).then((sock) => cb(null, sock), (err) => cb(err))
+          },
+        }, (upstream) => {
+          if (!writeResponseHeaders(res, upstream.statusCode ?? 502, upstream.headers)) {
+            try { upstream.destroy() } catch {}
+            return
+          }
+          pipeResponse(upstream, res)
+        })
+      } catch (err) {
+        sendJson(res, 502, { error: `Proxy request failed: ${err.message}` })
+        return
+      }
+      forwarded.once('error', (err) => {
+        if (!res.headersSent) sendJson(res, 502, { error: `Proxy request failed: ${err.message}` })
+        else {
+          try { res.end() } catch {}
+        }
+      })
+      res.once('close', () => { if (!res.writableEnded) { try { forwarded.destroy() } catch {} } })
+      req.once('aborted', () => { try { forwarded.destroy() } catch {} })
+      req.pipe(forwarded)
+    })
+    srv.on('connect', (req, client, head) => {
+      client.on('error', () => {})
+      const m = /^\[?([^\]\s]+)\]?:(\d+)$/.exec(String(req.url || ''))
+      if (!m) {
+        try { client.end('HTTP/1.1 400 Bad Request\r\n\r\n') } catch {}
+        return
+      }
+      const host = bareHost(m[1])
+      const port = Number(m[2]) || 443
+      dialViaLane(getLane(), host, port).then((sock) => {
+        if (client.destroyed) { try { sock.destroy() } catch {}; return }
+        try {
+          client.write('HTTP/1.1 200 Connection Established\r\nProxy-Agent: Arcode\r\n\r\n')
+          if (head && head.length) sock.write(head)
+        } catch {
+          try { sock.destroy() } catch {}
+          try { client.destroy() } catch {}
+          return
+        }
+        sock.on('error', () => { try { client.destroy() } catch {} })
+        client.on('error', () => { try { sock.destroy() } catch {} })
+        sock.on('close', () => { try { client.destroy() } catch {} })
+        client.on('close', () => { try { sock.destroy() } catch {} })
+        sock.pipe(client)
+        client.pipe(sock)
+      }).catch(() => {
+        try { client.end('HTTP/1.1 502 Bad Gateway\r\n\r\n') } catch {}
+      })
+    })
+    srv.on('error', (err) => {
+      if (!engineRelay) reject(err)
+    })
+    srv.listen(0, '127.0.0.1', () => {
+      engineRelay = { server: srv, url: `http://127.0.0.1:${srv.address().port}` }
+      resolve(engineRelay)
+    })
+  })
+}
+
 function startEngine(opts, egressProxyUrl = null) {
   const engine = opts.engine
   if (!engine) throw new Error('Missing --engine')
@@ -2825,6 +2941,27 @@ function startEngine(opts, egressProxyUrl = null) {
   const env = { ...process.env }
   delete env.OPENCODE_SERVER_PASSWORD
   delete env.OPENCODE_SERVER_USERNAME
+  // Strip inherited/SOCKS proxy values: stock engines reject socks5h:// URLs
+  // outright, and a stale env proxy would bypass the bridge's lane dialer.
+  const inheritedNoProxy = env.NO_PROXY ?? env.no_proxy ?? ''
+  for (const k of ['HTTP_PROXY', 'http_proxy', 'HTTPS_PROXY', 'https_proxy', 'ALL_PROXY', 'all_proxy']) {
+    delete env[k]
+  }
+  const loopbacks = ['127.0.0.1', 'localhost', '::1']
+  const noProxyParts = String(inheritedNoProxy)
+    .split(',')
+    .map((value) => value.trim())
+    .filter(Boolean)
+  for (const host of loopbacks) {
+    if (!noProxyParts.some((value) => value.toLowerCase() === host)) noProxyParts.push(host)
+  }
+  env.NO_PROXY = noProxyParts.join(',')
+  env.no_proxy = env.NO_PROXY
+  if (egressProxyUrl && /^https?:\/\//i.test(egressProxyUrl)) {
+    for (const k of ['HTTP_PROXY', 'http_proxy', 'HTTPS_PROXY', 'https_proxy', 'ALL_PROXY', 'all_proxy']) {
+      env[k] = egressProxyUrl
+    }
+  }
   if (!IS_WIN) {
     // GUI-launched Linux sessions often carry no XDG_* or HOME variables. The
     // stock engine resolves its config and auth under XDG_CONFIG_HOME, so an
@@ -2875,7 +3012,40 @@ function startEngine(opts, egressProxyUrl = null) {
     spawnError = err
     tail += `\nspawn error: ${err.message}`
   })
-  return { child, tail: () => tail, error: () => spawnError }
+  return { child, tail: () => tail, error: () => spawnError, env }
+}
+
+const ENGINE_DB_FILES = [
+  'opencode.db', 'opencode.db-wal', 'opencode.db-shm',
+  'opencode-local.db', 'opencode-local.db-wal', 'opencode-local.db-shm',
+]
+
+// A newer engine migrates the shared database to session_v2, then an older
+// bundled engine exits with "Database is not empty and has no session table".
+// Move the files to db-backup-<stamp> so the engine can start fresh without
+// losing the old database.
+export function backupIncompatibleEngineDatabase(env = process.env) {
+  const home = env.HOME || env.USERPROFILE || os.homedir()
+  const dataDir = path.join(env.XDG_DATA_HOME || path.join(home, '.local', 'share'), 'opencode')
+  if (!fs.existsSync(dataDir)) return null
+  const now = new Date()
+  const pad = (n) => String(n).padStart(2, '0')
+  const stamp = `${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}-${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}`
+  let backupDir = path.join(dataDir, `db-backup-${stamp}`)
+  for (let n = 2; fs.existsSync(backupDir); n += 1) backupDir = path.join(dataDir, `db-backup-${stamp}-${n}`)
+  const moved = []
+  for (const name of ENGINE_DB_FILES) {
+    const src = path.join(dataDir, name)
+    if (!fs.existsSync(src)) continue
+    if (moved.length === 0) fs.mkdirSync(backupDir, { recursive: true })
+    fs.renameSync(src, path.join(backupDir, name))
+    moved.push(name)
+  }
+  if (moved.length === 0) {
+    try { fs.rmdirSync(backupDir) } catch {}
+    return null
+  }
+  return { backupDir, moved }
 }
 
 async function waitEngineUrl(proc, timeoutMs = 120000) {
@@ -3039,9 +3209,20 @@ export async function main(argv = process.argv.slice(2)) {
   let upstreamUrl = runtime.activeProfile.upstream
   let upstreamAuth = null
   if (!isUpstreamMode) {
-    const initialProxy = activeEgressProxyUrl(config, caps)
-    proc = startEngine({ ...opts, engine: runtime.activeProfile.engine ?? opts.engine, engineArgs: runtime.activeProfile.engineArgs }, initialProxy)
-    const engineInfo = await waitEngineUrl(proc)
+    const relay = await ensureEngineRelay(() => activeEgressProxyUrl(config, caps))
+    const engineOpts = { ...opts, engine: runtime.activeProfile.engine ?? opts.engine, engineArgs: runtime.activeProfile.engineArgs }
+    proc = startEngine(engineOpts, relay.url)
+    let engineInfo
+    try {
+      engineInfo = await waitEngineUrl(proc)
+    } catch (err) {
+      if (!/Database is not empty and has no session table/.test(String(err?.message ?? ''))) throw err
+      const backup = backupIncompatibleEngineDatabase(proc.env)
+      if (!backup) throw err
+      console.error(`[egress-bridge] incompatible engine database moved to ${backup.backupDir}; starting fresh`)
+      proc = startEngine(engineOpts, relay.url)
+      engineInfo = await waitEngineUrl(proc)
+    }
     upstreamUrl = engineInfo.url
     upstreamAuth = engineBasicAuth(engineInfo.password)
   } else if (!upstreamUrl) {
@@ -3483,10 +3664,23 @@ export async function main(argv = process.argv.slice(2)) {
     stopChild(proc?.child)
     stopChild(wireproxyChild)
     stopChild(sshChild)
+    try { engineRelay?.server?.close() } catch {}
+    try { engineRelay = null } catch {}
     usageWriteNow()
     if (lock.lockFile) releaseBridgeLock(lock.lockFile)
     setTimeout(() => process.exit(0), 300).unref()
   }
+  server.on('error', (err) => {
+    if (stopping) return
+    stopping = true
+    console.error(`[egress-bridge] server error: ${err.message}`)
+    stopChild(proc?.child)
+    stopChild(wireproxyChild)
+    stopChild(sshChild)
+    try { engineRelay?.server?.close() } catch {}
+    if (lock.lockFile) releaseBridgeLock(lock.lockFile)
+    process.exit(1)
+  })
   process.on('SIGTERM', shutdown)
   process.on('SIGINT', shutdown)
   process.on('exit', () => { if (lock.lockFile) releaseBridgeLock(lock.lockFile) })

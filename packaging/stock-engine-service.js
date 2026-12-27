@@ -24,7 +24,7 @@ import { spawn } from 'node:child_process'
 import { homedir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { existsSync } from 'node:fs'
-import { readFile, rm, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { randomUUID } from 'node:crypto'
 import { fileURLToPath } from 'node:url'
 
@@ -128,6 +128,34 @@ function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms))
 }
 
+function killTree(pid, force) {
+  if (typeof pid !== 'number' || !Number.isInteger(pid) || pid <= 0) return
+  if (process.platform === 'win32') {
+    try {
+      spawn('taskkill', ['/pid', String(pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' }).unref()
+    } catch {}
+    return
+  }
+  // POSIX: the bridge is spawned detached, so it leads its own process group
+  // and a negative pid reaps the bridge and its engine child together.
+  try {
+    process.kill(-pid, force ? 'SIGKILL' : 'SIGTERM')
+    return
+  } catch {
+    // not a group leader, or the group is already gone
+  }
+  try {
+    process.kill(pid, force ? 'SIGKILL' : 'SIGTERM')
+  } catch {
+    // already gone
+  }
+}
+
+async function writeStateFile(file, data) {
+  await mkdir(dirname(file), { recursive: true })
+  await writeFile(file, JSON.stringify(data), { mode: 0o600 })
+}
+
 async function stop(options = {}) {
   const file = options.file ?? fallback()
   const state = await readState(file)
@@ -135,25 +163,20 @@ async function stop(options = {}) {
     await rm(file, { force: true }).catch(() => undefined)
     return
   }
-  const killTree = (force) => {
-    if (process.platform === 'win32') {
-      // On Windows the bridge owns the engine child; terminate the whole tree.
-      spawn('taskkill', ['/pid', String(state.pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' }).unref()
-      return
-    }
-    try {
-      process.kill(state.pid, force ? 'SIGKILL' : 'SIGTERM')
-    } catch {
-      // already gone
-    }
-  }
-  killTree(false)
+  killTree(state.pid, false)
   for (let attempt = 0; attempt <= STOP_POLL_ATTEMPTS; attempt += 1) {
     if (!isAlive(state.pid)) break
     if (attempt < STOP_POLL_ATTEMPTS) await sleep(STOP_POLL_INTERVAL_MS)
   }
-  if (isAlive(state.pid)) killTree(true)
-  await rm(file, { force: true }).catch(() => undefined)
+  if (isAlive(state.pid)) {
+    killTree(state.pid, true)
+    for (let attempt = 0; attempt <= 20 && isAlive(state.pid); attempt += 1) {
+      await sleep(STOP_POLL_INTERVAL_MS)
+    }
+  }
+  // Keep service.json when the process survived: deleting it would hide a
+  // still-running bridge from discover()/stop() and let a second one spawn.
+  if (!isAlive(state.pid)) await rm(file, { force: true }).catch(() => undefined)
 }
 
 function startProcess(binary, args, env) {
@@ -199,25 +222,40 @@ function startProcess(binary, args, env) {
 function waitForUrl(proc, timeoutMs) {
   return new Promise((resolve, reject) => {
     const deadline = Date.now() + timeoutMs
+    let matchedAt = 0
+    let matchedUrl = ''
     const tick = () => {
       const err = proc.error()
       if (err) {
         reject(new Error(`Failed to start server: ${err.message}`))
         return
       }
-      const match = LISTEN_PATTERN.exec(proc.tail())
-      if (match) {
-        resolve(match[1].replace(/[.,;]+$/, ''))
-        return
+      const tail = proc.tail()
+      if (!matchedUrl) {
+        const match = LISTEN_PATTERN.exec(tail)
+        if (match) {
+          matchedUrl = match[1].replace(/[.,;]+$/, '')
+          matchedAt = Date.now()
+        }
+      }
+      if (matchedUrl) {
+        // The "listening on <url> (reused pid N)" suffix can arrive in a
+        // later chunk; hold briefly so the reuse marker is captured.
+        const end = tail.indexOf('\n', tail.indexOf(matchedUrl))
+        const hasReused = /reused pid \d+/.test(tail)
+        if (hasReused || end >= 0 || Date.now() - matchedAt >= 200) {
+          resolve(matchedUrl)
+          return
+        }
       }
       if (proc.closed()) {
-        const tail = proc.tail().trim()
-        reject(new Error(`Server process exited before listening${tail ? `\n${tail}` : ''}`))
+        const trimmed = tail.trim()
+        reject(new Error(`Server process exited before listening${trimmed ? `\n${trimmed}` : ''}`))
         return
       }
       if (Date.now() >= deadline) {
-        const tail = proc.tail().trim()
-        reject(new Error(`Timed out waiting for the server to listen${tail ? `\n${tail}` : ''}`))
+        const trimmed = tail.trim()
+        reject(new Error(`Timed out waiting for the server to listen${trimmed ? `\n${trimmed}` : ''}`))
         return
       }
       setTimeout(tick, 25)
@@ -261,7 +299,7 @@ async function ensureOnce(options = {}) {
   const lock = await readState(join(dirname(file), 'bridge.json'))
   if (lock && isAlive(lock.pid) && (await reachable(lock.url))) {
     const adopted = { id: randomUUID(), pid: lock.pid, url: lock.url, version, password: '' }
-    await writeFile(file, JSON.stringify(adopted), { mode: 0o600 }).catch(() => undefined)
+    await writeStateFile(file, adopted).catch(() => undefined)
     options.onStart?.('running')
     return { url: lock.url, auth: { type: 'basic', username: USERNAME, password: '' } }
   }
@@ -298,11 +336,7 @@ async function ensureOnce(options = {}) {
     const reused = /reused pid (\d+)/.exec(proc.tail())
     if (reused) reusedPid = Number(reused[1])
   } catch (err) {
-    try {
-      if (proc.child.pid) process.kill(proc.child.pid, 'SIGKILL')
-    } catch {
-      // already gone
-    }
+    if (!proc.closed() && proc.child.pid) killTree(proc.child.pid, true)
     proc.release()
     throw err
   }
@@ -316,13 +350,9 @@ async function ensureOnce(options = {}) {
   }
 
   try {
-    await writeFile(file, JSON.stringify(state), { mode: 0o600 })
+    await writeStateFile(file, state)
   } catch (err) {
-    try {
-      if (proc.child.pid) process.kill(proc.child.pid, 'SIGKILL')
-    } catch {
-      // already gone
-    }
+    if (!proc.closed() && proc.child.pid) killTree(proc.child.pid, true)
     proc.release()
     throw new Error(`Failed to record the background service: ${err.message}`)
   }
@@ -331,15 +361,18 @@ async function ensureOnce(options = {}) {
   return { url, auth: { type: 'basic', username: USERNAME, password: '' } }
 }
 
-// One ensure() at a time per process: concurrent window starts share the same
-// promise instead of each spawning their own bridge.
-let ensureInFlight = null
+// One ensure() at a time per state file: concurrent window starts for the
+// same service share one spawn, while distinct test roots stay independent.
+const ensureInFlight = new Map()
 function ensure(options = {}) {
-  if (ensureInFlight) return ensureInFlight
-  ensureInFlight = ensureOnce(options).finally(() => {
-    ensureInFlight = null
+  const key = resolve(options.file ?? fallback())
+  const running = ensureInFlight.get(key)
+  if (running) return running
+  const pending = ensureOnce(options).finally(() => {
+    if (ensureInFlight.get(key) === pending) ensureInFlight.delete(key)
   })
-  return ensureInFlight
+  ensureInFlight.set(key, pending)
+  return pending
 }
 
 export const Service = { discover, ensure, stop, headers }

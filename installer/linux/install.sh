@@ -50,6 +50,10 @@ run() {
 }
 
 remove_paths() {
+    if [ "$dry_run" -eq 1 ]; then
+        printf '  would remove: %s\n' "$bin_target $share/applications/ai.arcode.desktop $share/metainfo/ai.arcode.desktop.metainfo.xml $app_target"
+        return
+    fi
     rm -f -- "$bin_target" \
              "$share/applications/ai.arcode.desktop" \
              "$share/metainfo/ai.arcode.desktop.metainfo.xml"
@@ -57,16 +61,16 @@ remove_paths() {
         rm -f -- "$share/icons/hicolor/${size}x${size}/apps/ai.arcode.desktop.png"
     done
     rm -rf -- "$app_target"
-    if command -v update-desktop-database >/dev/null 2>&1 && [ "$dry_run" -eq 0 ]; then
+    if command -v update-desktop-database >/dev/null 2>&1; then
         update-desktop-database "$share/applications" >/dev/null 2>&1 || true
     fi
-    if command -v gtk-update-icon-cache >/dev/null 2>&1 && [ "$dry_run" -eq 0 ]; then
+    if command -v gtk-update-icon-cache >/dev/null 2>&1; then
         gtk-update-icon-cache -q -t -f "$share/icons/hicolor" >/dev/null 2>&1 || true
     fi
 }
 
 if [ "$mode" = uninstall ]; then
-    printf 'Removing Arcode from %s\n' "$prefix"
+    printf 'Removing Arcode from %s%s\n' "$prefix" "$([ "$dry_run" -eq 1 ] && printf ' (dry run)')"
     remove_paths
     printf '\nDone. User state stays in %s unless you delete it.\n' "${XDG_CONFIG_HOME:-$HOME/.config}/arcode-electron"
     exit 0
@@ -93,13 +97,33 @@ if [ ! -x "$source_dir/electron/electron" ]; then
 fi
 source_dir=$(cd -- "$source_dir" && pwd)
 
+# Refuse to install from inside the destination: wiping app_target below
+# would delete the source tree out from under cp.
+case "$source_dir/" in
+    "$app_target"/*)
+        printf 'install.sh: --from %s lives inside the install target %s\n' "$source_dir" "$app_target" >&2
+        printf 'install.sh: move the staged tree first or pick another --prefix\n' >&2
+        exit 1
+        ;;
+esac
+
 printf 'Installing Arcode\n'
 printf '  from:   %s\n' "$source_dir"
 printf '  prefix: %s\n' "$prefix"
 
-if [ "$prefix" = /usr/local ] && [ "$(id -u)" -ne 0 ] && [ "$dry_run" -eq 0 ]; then
-    printf 'install.sh: --system needs root. Re-run with sudo, or drop --system.\n' >&2
-    exit 1
+if [ "$dry_run" -eq 0 ]; then
+    probe=$prefix
+    while [ ! -e "$probe" ] && [ "$probe" != "/" ] && [ "$probe" != "." ]; do
+        probe=$(dirname -- "$probe")
+    done
+    if [ ! -w "$probe" ]; then
+        if [ "$prefix" = /usr/local ] || [ "$probe" = /usr ] || [ "$probe" = / ]; then
+            printf 'install.sh: %s is not writable by user %s. Re-run with sudo, or drop --system.\n' "$prefix" "$(id -un)" >&2
+        else
+            printf 'install.sh: %s is not writable by user %s. Pick a writable --prefix.\n' "$prefix" "$(id -un)" >&2
+        fi
+        exit 1
+    fi
 fi
 
 # --- copy the runtime --------------------------------------------------------
@@ -119,17 +143,27 @@ if [ -x "$app_target/desktop-pkg/resources/opencode-cli" ]; then
 elif [ "$dry_run" -eq 1 ]; then
     printf '  would resolve the engine binary into %s\n' "$app_target/desktop-pkg/resources"
 elif command -v node >/dev/null 2>&1; then
-    if ! node "$repo/scripts/fetch-engine.mjs" --target "$app_target/desktop-pkg/resources"; then
+    if ! node "$repo/scripts/fetch-engine.mjs" --target "$app_target/desktop-pkg/resources" --source github --version 2.6.7; then
         printf 'install.sh: engine not resolved. The window opens; sessions cannot start.\n' >&2
         printf 'install.sh: retry with network access, or place a Linux CLI build in vendor/\n' >&2
+        exit 1
     fi
 else
     path_engine=$(command -v opencode 2>/dev/null || true)
     if [ -n "$path_engine" ] && [ -x "$path_engine" ]; then
         install -m 755 -- "$path_engine" "$app_target/desktop-pkg/resources/opencode-cli"
+        # Record the same metadata fetch-engine writes so update checks and
+        # verify-linux.sh see the installed CLI as complete.
+        resolved=$("$path_engine" --version 2>/dev/null | head -n 1 | tr -d '[:space:]') || true
+        [ -n "$resolved" ] || resolved=unknown
+        printf '%s\n' "$resolved" > "$app_target/desktop-pkg/resources/opencode-cli.version"
+        if command -v sha256sum >/dev/null 2>&1; then
+            sha256sum -- "$app_target/desktop-pkg/resources/opencode-cli" | awk '{print $1}' > "$app_target/desktop-pkg/resources/opencode-cli.hash"
+        fi
         printf '  engine: copied from %s\n' "$path_engine"
     else
         printf 'install.sh: node and an opencode CLI on PATH are both absent; engine not staged\n' >&2
+        exit 1
     fi
 fi
 

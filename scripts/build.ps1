@@ -39,7 +39,16 @@ if (-not (Test-Path $src))  { throw "source tree missing: $src" }
 if (-not (Test-Path $appPkg)) { throw "runtime app tree missing: $appPkg" }
 
 Write-Host '[1/7] Staging src/desktop -> app/desktop-pkg'
-& robocopy $src $appPkg /E /XD node_modules /XF opencode-cli.exe /NFL /NDL /NJH /NJS /NP /R:1 /W:1 | Out-Null
+# When the runtime already carries an engine binary, keep its matching
+# hash/version metadata too; staging the source tree's metadata over it
+# would desync the kept binary from its recorded version.
+$keepEngine = Test-Path -LiteralPath (Join-Path $appPkg 'resources\opencode-cli.exe')
+$excludeFiles = @('opencode-cli.exe')
+if ($keepEngine) {
+    $excludeFiles += @('opencode-cli.exe.hash', 'opencode-cli.exe.version', 'opencode-cli.version')
+}
+$rcArgs = @($src, $appPkg, '/E', '/XD', 'node_modules', '/XF') + $excludeFiles + @('/NFL', '/NDL', '/NJH', '/NJS', '/NP', '/R:1', '/W:1')
+& robocopy @rcArgs | Out-Null
 if ($LASTEXITCODE -ge 8) { throw "robocopy failed with exit code $LASTEXITCODE" }
 
 Write-Host '[2/7] Applying open-source patch'

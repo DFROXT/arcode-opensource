@@ -61,9 +61,9 @@ artifacts=("$tarball")
 # --- .deb --------------------------------------------------------------------
 if [ "$want_deb" -eq 1 ]; then
     command -v dpkg-deb >/dev/null 2>&1 || die 'dpkg-deb not found (install dpkg-dev)'
-    stage=${TMPDIR:-/tmp}/arcode-deb-stage
-    rm -rf -- "$stage"
-    root=$stage/arcode
+    stage=$(mktemp -d "${TMPDIR:-/tmp}/arcode-deb-stage.XXXXXX")
+    trap 'rm -rf -- "$stage"' EXIT
+    root=${stage%/}/arcode
     mkdir -p -- "$root/DEBIAN" "$root/opt/arcode" "$root/usr/bin" \
                  "$root/usr/share/applications" "$root/usr/share/metainfo" \
                  "$root/usr/share/icons/hicolor/32x32/apps" \
@@ -99,6 +99,8 @@ Version: $version
 Section: devel
 Priority: optional
 Architecture: $deb_arch
+Depends: libgtk-3-0t64 | libgtk-3-0, libnotify4, libnss3, libxss1, libxtst6, xdg-utils, libatspi2.0-0t64 | libatspi2.0-0, libuuid1, libsecret-1-0
+Recommends: tor
 Installed-Size: $installed_size
 Maintainer: e2sy <noreply@github.com>
 Homepage: https://github.com/e2sy/arcode-opensource
@@ -107,6 +109,19 @@ Description: Open-source desktop workspace for code and AI sessions
  bundling a terminal, document previews and its own CLI. This build has
  no license gate, no activation step and no trial timer.
 EOF
+
+    # Electron's sandbox helper must stay setuid-root after dpkg unpacks it;
+    # otherwise Chromium refuses to start or nags about --no-sandbox.
+    cat > "$root/DEBIAN/postinst" <<'EOF'
+#!/bin/sh
+set -e
+if [ -f /opt/arcode/desktop-pkg/resources/chrome-sandbox ]; then
+    chown root:root /opt/arcode/desktop-pkg/resources/chrome-sandbox || true
+    chmod 4755 /opt/arcode/desktop-pkg/resources/chrome-sandbox || true
+fi
+exit 0
+EOF
+    chmod 0755 -- "$root/DEBIAN/postinst"
 
     deb=$release/$base.deb
     rm -f -- "$deb"
@@ -135,7 +150,10 @@ if [ "$want_appimage" -eq 1 ]; then
                  "$root/usr/share/icons/hicolor/256x256/apps"
     cp -a -- "$app/." "$root/usr/bin/arcode-app/"
     ln -s ../bin/arcode-app/arcode "$root/usr/bin/arcode"
-    ln -s arcode-app/desktop-pkg/resources/icons/128x128@2x.png "$root/arcode.png"
+    ln -s usr/bin/arcode-app/desktop-pkg/resources/icons/128x128@2x.png "$root/arcode.png"
+    [ -f "$app/desktop-pkg/resources/icons/128x128@2x.png" ] && install -m 644 -- \
+        "$app/desktop-pkg/resources/icons/128x128@2x.png" \
+        "$root/usr/share/icons/hicolor/256x256/apps/ai.arcode.desktop.png"
     install -m 644 -- installer/linux/ai.arcode.desktop "$root/ai.arcode.desktop"
     install -m 644 -- installer/linux/ai.arcode.desktop \
         "$root/usr/share/applications/ai.arcode.desktop"
@@ -150,8 +168,10 @@ EOF
 
     appimage=$release/$base.AppImage
     rm -f -- "$appimage"
-    ARCH=$arch "$tool" --no-appstream "$root" "$appimage" >/dev/null 2>&1 || \
-        ARCH=$arch "$tool" "$root" "$appimage" >/dev/null
+    appimage_arch=x86_64
+    [ "$arch" = arm64 ] && appimage_arch=aarch64
+    ARCH=$appimage_arch "$tool" --no-appstream "$root" "$appimage" >/dev/null 2>&1 || \
+        ARCH=$appimage_arch "$tool" "$root" "$appimage" >/dev/null
     chmod 755 -- "$appimage"
     printf '  %s\n' "$(du -h -- "$appimage" | cut -f1)"
     artifacts+=("$appimage")
@@ -164,6 +184,7 @@ tmp=$sums.tmp
 {
     if [ -f "$sums" ]; then
         while IFS= read -r line; do
+            line=${line%$'\r'}
             [ -n "$line" ] || continue
             name=${line##*  }
             keep=1
@@ -176,7 +197,7 @@ tmp=$sums.tmp
     for artifact in "${artifacts[@]}"; do
         printf '%s  %s\n' "$(sha256sum "$artifact" | awk '{print $1}')" "$(basename -- "$artifact")"
     done
-} | sort -k2 > "$tmp"
+} | sort -k2 -u > "$tmp"
 mv -- "$tmp" "$sums"
 
 printf '\nChecksums (%s):\n' "$(basename -- "$sums")"

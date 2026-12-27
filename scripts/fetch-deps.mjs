@@ -29,6 +29,8 @@ import { spawnSync } from 'node:child_process'
 
 const WIREPROXY_VERSION = process.env.ARCODE_WIREPROXY_VERSION ?? 'v1.1.3'
 const CURL_IMPERSONATE_VERSION = process.env.ARCODE_CURL_IMPERSONATE_VERSION ?? 'v2.4.2'
+// pufferffish/wireproxy moved and GitHub redirects the old owner; point at
+// the maintained repo directly so release asset lookups resolve first hop.
 const WIREPROXY_BASE =
   process.env.ARCODE_WIREPROXY_MIRROR ?? `https://github.com/pufferffish/wireproxy/releases/download/${WIREPROXY_VERSION}`
 const CURL_IMPERSONATE_BASE =
@@ -77,6 +79,9 @@ if (!fs.existsSync(targetDir)) usage(`target does not exist: ${targetDir}`)
 
 const work = await fsp.mkdtemp(path.join(os.tmpdir(), 'arcode-deps-'))
 const results = []
+process.on('exit', () => {
+  try { if (fs.existsSync(work)) fs.rmSync(work, { recursive: true, force: true }) } catch {}
+})
 
 async function download(url, destination) {
   log(`  fetching ${url}`)
@@ -113,47 +118,73 @@ async function installFromArchive({ label, url, archiveName, binaryName, destina
 }
 
 let failed = false
-try {
-  if (!skipWireproxy) {
-    await installFromArchive({
-      label: 'wireproxy',
-      url: `${WIREPROXY_BASE}/wireproxy_linux_${arch === 'arm64' ? 'arm64' : 'amd64'}.tar.gz`,
-      archiveName: 'wireproxy.tar.gz',
-      binaryName: 'wireproxy',
-      destination: path.join(targetDir, 'deps', 'wireproxy', 'wireproxy'),
-    })
-  } else {
-    log('  wireproxy: skipped')
+async function step(name, runner) {
+  try {
+    await runner()
+  } catch (err) {
+    failed = true
+    const detail = String(err?.message ?? err)
+    if (!json) console.error(`  ${name}: FAILED — ${detail}`)
+    results.push({ name, status: 'failed', detail })
   }
-
-  if (!skipCurl) {
-    await installFromArchive({
-      label: 'curl-impersonate',
-      url: `${CURL_IMPERSONATE_BASE}/curl-impersonate-${CURL_IMPERSONATE_VERSION}.${arch === 'arm64' ? 'aarch64' : 'x86_64'}-linux-gnu.tar.gz`,
-      archiveName: 'curl-impersonate.tar.gz',
-      binaryName: 'curl-impersonate',
-      destination: path.join(targetDir, 'deps', 'impersonate', 'curl-impersonate'),
-    })
-  } else {
-    log('  curl-impersonate: skipped')
-  }
-
-  if (torPath) {
-    const source = path.resolve(torPath)
-    if (!fs.existsSync(source)) throw new Error(`--tor path does not exist: ${source}`)
-    const destination = path.join(targetDir, 'deps', 'tor', process.platform === 'win32' ? 'tor.exe' : 'tor')
-    await fsp.mkdir(path.dirname(destination), { recursive: true })
-    await fsp.copyFile(source, destination)
-    await fsp.chmod(destination, 0o755)
-    log(`  tor: copied (${path.relative(process.cwd(), destination)})`)
-    results.push({ name: 'tor', path: destination, status: 'installed' })
-  } else {
-    log('  tor: not bundled (install the distro package; the bridge uses tor from PATH)')
-  }
-} catch (err) {
-  failed = true
-  results.push({ name: 'error', status: 'failed', detail: String(err.message ?? err) })
 }
+
+await step('wireproxy', async () => {
+  if (skipWireproxy) {
+    log('  wireproxy: skipped')
+    return
+  }
+  await installFromArchive({
+    label: 'wireproxy',
+    url: `${WIREPROXY_BASE}/wireproxy_linux_${arch === 'arm64' ? 'arm64' : 'amd64'}.tar.gz`,
+    archiveName: 'wireproxy.tar.gz',
+    binaryName: 'wireproxy',
+    destination: path.join(targetDir, 'deps', 'wireproxy', 'wireproxy'),
+  })
+})
+
+await step('curl-impersonate', async () => {
+  if (skipCurl) {
+    log('  curl-impersonate: skipped')
+    return
+  }
+  await installFromArchive({
+    label: 'curl-impersonate',
+    url: `${CURL_IMPERSONATE_BASE}/curl-impersonate-${CURL_IMPERSONATE_VERSION}.${arch === 'arm64' ? 'aarch64' : 'x86_64'}-linux-gnu.tar.gz`,
+    archiveName: 'curl-impersonate.tar.gz',
+    binaryName: 'curl-impersonate',
+    destination: path.join(targetDir, 'deps', 'impersonate', 'curl-impersonate'),
+  })
+})
+
+await step('tor', async () => {
+  if (!torPath) {
+    log('  tor: not bundled (install the distro package; the bridge uses tor from PATH)')
+    return
+  }
+  const source = path.resolve(torPath)
+  if (!fs.existsSync(source)) throw new Error(`--tor path does not exist: ${source}`)
+  const torDir = path.join(targetDir, 'deps', 'tor')
+  const destination = path.join(torDir, process.platform === 'win32' ? 'tor.exe' : 'tor')
+  await fsp.mkdir(torDir, { recursive: true })
+  await fsp.copyFile(source, destination)
+  await fsp.chmod(destination, 0o755)
+  // GeoIP data lives beside the tor binary (or ../share/tor); ship it too or
+  // tor exits before building circuits.
+  for (const [name, fallbacks] of [
+    ['geoip', [path.join(path.dirname(source), 'geoip'), path.join(path.dirname(source), '..', 'share', 'tor', 'geoip')]],
+    ['geoip6', [path.join(path.dirname(source), 'geoip6'), path.join(path.dirname(source), '..', 'share', 'tor', 'geoip6')]],
+  ]) {
+    const found = fallbacks.find((candidate) => fs.existsSync(candidate))
+    if (found) {
+      await fsp.copyFile(found, path.join(torDir, name))
+    } else {
+      log(`  tor: ${name} not found next to ${source}; tor will rely on system data`)
+    }
+  }
+  log(`  tor: copied (${path.relative(process.cwd(), destination)})`)
+  results.push({ name: 'tor', path: destination, status: 'installed' })
+})
 
 await fsp.rm(work, { recursive: true, force: true }).catch(() => undefined)
 

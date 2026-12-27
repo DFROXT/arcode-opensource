@@ -34,6 +34,10 @@ function _arcWriteState(s) {
     C(_arcStateFile(), JSON.stringify(s, null, 2), "utf8");
   } catch {}
 }
+function _arcConfigHome() { return process.env.XDG_CONFIG_HOME || T.join(se(), ".config"); }
+function _arcStateHome() { return process.env.XDG_STATE_HOME || T.join(se(), ".local", "state"); }
+function _arcDataHome() { return process.env.XDG_DATA_HOME || T.join(se(), ".local", "share"); }
+function _arcServiceStateFile() { return T.join(_arcStateHome(), "opencode", "service.json"); }
 function _arcNorm64(ip) {
   if (!ip) return "";
   let s = String(ip).trim().toLowerCase();
@@ -390,10 +394,18 @@ function _arcSaveResume(sessions) {
 }
 function _arcCliPath() {
   try {
-    const cli = T.join(process.resourcesPath, "opencode-cli.exe");
-    if (ae(cli)) return cli;
-    const alt = T.join(g.getAppPath(), "resources", "opencode-cli.exe");
-    return ae(alt) ? alt : null;
+    const names = process.platform === "win32"
+      ? ["opencode-cli.exe", "opencode.exe"]
+      : ["opencode-cli", "opencode"];
+    const dirs = [
+      T.join(g.getAppPath(), "resources"),
+      ...(process.resourcesPath ? [process.resourcesPath] : []),
+    ];
+    for (const dir of dirs) for (const name of names) {
+      const cli = T.join(dir, name);
+      if (ae(cli)) return cli;
+    }
+    return null;
   } catch { return null; }
 }
 function _arcAutoResume() {
@@ -445,13 +457,23 @@ function _arcAutoRestart() {
 }
 let _arcRestarting = false;
 function _arcShutdownProxy() {
+  try { if (_arcKeepTimer) { clearInterval(_arcKeepTimer); _arcKeepTimer = null; } } catch {}
+  try { if (_arcGuardTimer) { clearInterval(_arcGuardTimer); _arcGuardTimer = null; } } catch {}
+  try { if (_arcAutoRetryTimer) { clearTimeout(_arcAutoRetryTimer); _arcAutoRetryTimer = null; } } catch {}
+  try {
+    if (_arcProxySrv) {
+      const srv = _arcProxySrv;
+      _arcProxySrv = null;
+      _arcProxyPort = 0;
+      try { srv.close(); } catch {}
+    }
+  } catch {}
   try { _arcClearProxyEnv(); } catch {}
   try { _arcServiceJson(); } catch {}
-  try { if (_arcProxySrv) { _arcProxySrv.close(); } } catch {}
 }
 
 function _arcCoreDbPath() {
-  const base = (process.env.OPENCODE_DESKTOP_TEST_ROOT && process.env.XDG_DATA_HOME) || T.join(se(), ".local", "share");
+  const base = _arcDataHome();
   const local = T.join(base, "opencode", "opencode-local.db");
   if (ae(local)) return local;
   return T.join(base, "opencode", "opencode.db");
@@ -781,15 +803,60 @@ function _arcDisableExternalGuard() {
   }
 }
 
+function _arcRemoveServiceState() {
+  if (process.env.OPENCODE_DESKTOP_TEST_ROOT) return false;
+  const file = _arcServiceStateFile();
+  if (!ae(file)) return false;
+  try { S(file, { force: true }); return true; } catch { return false; }
+}
+
+function _arcProcCmdline(pid) {
+  if (process.platform !== "linux") return null;
+  try { return y(`/proc/${pid}/cmdline`, "utf8").split("\0").filter(Boolean); } catch { return null; }
+}
+
+function _arcStopRecordedService() {
+  if (process.platform === "win32") return { stopped: false, pid: null, reason: "windows" };
+  const file = _arcServiceStateFile();
+  if (!ae(file)) return { stopped: false, pid: null, reason: "no-service" };
+  let st = null;
+  try { st = JSON.parse(y(file, "utf8")); } catch { return { stopped: false, pid: null, reason: "invalid-state" }; }
+  const pid = st && st.pid;
+  if (typeof pid !== "number" || !Number.isInteger(pid) || pid <= 0) return { stopped: false, pid: null, reason: "invalid-pid" };
+  let loopback = false;
+  try {
+    const host = new URL(st.url).hostname;
+    loopback = host === "127.0.0.1" || host === "localhost" || host === "[::1]" || host === "::1";
+  } catch {}
+  if (!loopback) return { stopped: false, pid: null, reason: "invalid-url" };
+  if (!_arcAlive(pid)) return { stopped: false, pid: null, reason: "not-running" };
+  // A reused pid must not be mistaken for our bridge; Linux exposes argv here.
+  const parts = _arcProcCmdline(pid);
+  if (!parts) return { stopped: false, pid: null, reason: "unverifiable" };
+  const hasBridge = parts.some((part) => /(?:^|[\\/])egress-bridge\.mjs$/.test(part) || /(?:^|[\\/])bridge-app(?:[\\/]|$)/.test(part));
+  const stateIdx = parts.indexOf("--state");
+  const sameState = stateIdx !== -1 && stateIdx + 1 < parts.length && T.resolve(parts[stateIdx + 1]) === T.resolve(file);
+  if (!hasBridge || !sameState) return { stopped: false, pid: null, reason: "pid-mismatch" };
+  try {
+    process.kill(pid, "SIGTERM");
+    return { stopped: true, pid, reason: "sigterm" };
+  } catch {
+    return { stopped: false, pid: null, reason: "signal-failed" };
+  }
+}
+
 function executeResetLimit() {
   const result = { success: true, steps: [] };
   const _resumeSessions = [];
   try {
     if (process.env.OPENCODE_DESKTOP_TEST_ROOT) {
       result.steps.push("Test root: skipped taskkill");
-    } else {
+    } else if (process.platform === "win32") {
       _execSync('taskkill /F /IM opencode-cli.exe', { stdio: 'ignore' });
       result.steps.push("Terminated opencode-cli.exe");
+    } else {
+      const stop = _arcStopRecordedService();
+      result.steps.push(stop.stopped ? `Sent SIGTERM to service pid ${stop.pid}` : `Service stop skipped (${stop.reason})`);
     }
   } catch (e) {
     result.steps.push("No opencode-cli running");
@@ -918,8 +985,7 @@ function executeResetLimit() {
 
   try {
     if (!process.env.OPENCODE_DESKTOP_TEST_ROOT) {
-      const servicePath = T.join(se(), ".local", "state", "opencode", "service.json");
-      if (ae(servicePath)) S(servicePath, { force: true });
+      _arcRemoveServiceState();
       const tempDir = T.join(w(), "opencode");
       if (ae(tempDir)) S(tempDir, { recursive: true, force: true });
     }
@@ -951,7 +1017,7 @@ function _arcQuotaHit(text) {
 // (the bundled service, the CLI, plugins) inherits the same egress.
 function _arcServiceJson() {
   try {
-    const dir = T.join(se(), ".config", "opencode");
+    const dir = T.join(_arcConfigHome(), "opencode");
     const file = T.join(dir, "service.json");
     const live = _arcProxyLive();
     if (!live && !ae(file)) return false;
@@ -1150,21 +1216,17 @@ async function _arcKeeperTick() {
     if (_arcLegacyPendingTasks().length) _arcRetireLegacy();
     const bin = _arcWarpCli();
     const lane = _arcWarpLaneInfo(bin, true);
-    let v6 = "";
     if (lane.proxy && lane.port > 0) {
-      if (bin) {
-        const stt = _arcOutput(bin, "status", 8000);
-        if (!/Connected/i.test(stt) || /Disconnected/i.test(stt)) _arcRun(bin, "connect", 15000);
-      }
-    } else {
-      v6 = _arcWarpV6(true);
-      if (!v6 && bin) {
-        _arcWarpLaneInfo(bin, true);
-        _arcRun(bin, "mode warp", 10000);
-        _execSync(`"${bin}" --accept-tos connect`, { stdio: "ignore", timeout: 15000, windowsHide: true });
-        v6 = _arcWarpV6(true);
-      }
+      // Proxy lane: report/keep our own loopback listener, never reconfigure
+      // the user's WARP client. Connect state belongs to the user's client.
+      if (!_arcProxyLive()) _arcStartEgressProxy();
+      _arcApplyProxyEnv();
+      _arcServiceJson();
+      return;
     }
+    // Tunnel lane: observe the WARP IPv6 source only. Forcing mode/connect
+    // here interrupted the user's system-wide route during rotations.
+    const v6 = _arcWarpV6(true);
     // Keep the loopback listener bound even while WARP has no lane; the
     // CONNECT dial falls back to a direct dial, so the advertised proxy URL
     // is always reachable and no dead port is left in the environment.
@@ -1201,6 +1263,11 @@ async function _arcRunAutoReset() {
     const r = await _arcRotateWarp();
     if (r && r.ok) {
       _arcAutoRetries = 0;
+      try {
+        const st = _arcReadState();
+        st.lastAutoResetAt = Date.now();
+        _arcWriteState(st);
+      } catch {}
       _arcRebindProxy();
       _arcServiceJson();
       executeResetLimit();
@@ -1217,15 +1284,16 @@ async function _arcRunAutoReset() {
 async function _arcGuardTick() {
   if (_arcRotating || _arcAutoResetting || _arcAutoRetryTimer) return;
   try {
-    const _arcData = (process.env.OPENCODE_DESKTOP_TEST_ROOT && process.env.XDG_DATA_HOME) || T.join(se(), ".local", "share");
+    const _arcData = _arcDataHome();
     const _arcLogDir = T.join(_arcData, "opencode", "log");
     const f = T.join(_arcLogDir, ae(T.join(_arcLogDir, "opencode-local.log")) ? "opencode-local.log" : "opencode.log");
-    let size = 0;
-    try { size = _arcStat(f).size; } catch { return; }
+    const size = 0 || (() => { try { return _arcStat(f).size; } catch { return 0; } })();
+    if (!size) return;
     if (!_arcTailOff || size < _arcTailOff) {
-      // First look starts at the tail of the log, never at byte 0 of a huge
-      // old file (which used to hide the fresh error and replay stale ones).
-      _arcTailOff = _arcTailOff === 0 ? Math.max(0, size - 262144) : size;
+      // First look starts at the current end of the log. Replaying old limit
+      // lines from before this launch is what made every restart rotate and
+      // relaunch the app in an endless reset loop.
+      _arcTailOff = size;
       return;
     }
     if (size === _arcTailOff) return;
@@ -1238,6 +1306,7 @@ async function _arcGuardTick() {
     const st = _arcReadState();
     if (st.auto === false) return;
     if (Date.now() - _arcLastLimitAt < 45000) return;
+    if (Date.now() - Number(st.lastAutoResetAt || 0) < 10 * 60 * 1000) return;
     _arcLastLimitAt = Date.now();
     _arcAutoRetries = 0;
     await _arcRunAutoReset();
@@ -1303,9 +1372,8 @@ function _arcRegisterHandlers() {
   });
   ee.handle("opencode:restart-app", () => {
     setTimeout(() => {
-      _arcClearProxyEnv();
       try { g.relaunch(); } catch {}
-      g.exit(0);
+      try { g.quit(); } catch {}
     }, 250);
     return { ok: true };
   });
@@ -1339,22 +1407,20 @@ let _arcBooted = false;
 export function arcBoot() {
   if (_arcBooted) return;
   _arcBooted = true;
-  _arcCliEgressOff();
   try { _arcRegisterHandlers(); } catch {}
+  try { g.once("will-quit", () => { _arcShutdownProxy(); }); } catch {}
   if (process.env.OPENCODE_DESKTOP_TEST_ROOT) {
     // Isolated UI test harness: never touch the live desktop's CLI process,
     // WARP client, autostart key, firewall or user data.
     return;
   }
-  // Respect the installed WARP lane: WarpProxy/MASQUE is serviced through the
-  // local proxy port, full tunnel through the WARP IPv6 source.
+  _arcCliEgressOff();
+  // Observe the installed WARP lane without rewriting its settings: a user's
+  // tunnel-only client already owns the system route, and forcing WireGuard
+  // or proxy mode here is what dropped their system-wide internet.
   try {
     const bin = _arcWarpCli();
-    if (bin) {
-      _arcWarpLaneInfo(bin, true);
-      _arcEnsureWireGuard(bin);
-      _arcRun(bin, "connect", 15000);
-    }
+    if (bin) _arcWarpLaneInfo(bin, true);
   } catch {}
   _arcStartEgressProxy();
   _arcInstallAll();

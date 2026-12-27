@@ -24,6 +24,7 @@
 
 import fs from 'node:fs'
 import path from 'node:path'
+import os from 'node:os'
 import crypto from 'node:crypto'
 import { spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
@@ -122,6 +123,8 @@ function findEngine(pkgRoot) {
   const candidates = [
     path.join(pkgRoot, 'resources', 'opencode-cli'),
     path.join(pkgRoot, 'resources', 'opencode-cli.exe'),
+    path.join(pkgRoot, 'resources', 'opencode'),
+    path.join(pkgRoot, 'resources', 'opencode.exe'),
   ]
   return candidates.find((candidate) => fs.existsSync(candidate)) ?? null
 }
@@ -160,7 +163,7 @@ function bridgeState(mainPath) {
   if (!fs.existsSync(target)) return { state: 'missing', target }
   const current = fs.readFileSync(target, 'utf8')
   if (!current.includes(BRIDGE_MARKER)) return { state: 'stale', target }
-  return { state: 'present', target, bytes: Buffer.byteLength(current, 'utf8') }
+  return { state: 'present', target, bytes: Buffer.byteLength(current, 'utf8'), sha256: sha256(current) }
 }
 
 function shimState(mainPath) {
@@ -174,7 +177,12 @@ function shimState(mainPath) {
     // when packaging/stock-engine-service.js changes.
     const source = fs.readFileSync(SHIM_SOURCE, 'utf8')
     if (current === source) return { state: 'present', chunk, engine }
-    return { state: 'needed', chunk, engine, capable: engineSupportsServiceFlag(engine) }
+    return {
+      state: 'needed',
+      chunk,
+      engine,
+      capable: engine ? engineSupportsServiceFlag(engine) : null,
+    }
   }
   if (!engine) return { state: 'no-engine', chunk, engine }
   // The bridge answers the /_arcodeapp/egress* routes for both engine
@@ -190,8 +198,9 @@ function installBridge(mainPath, flags) {
   }
   const syntax = syntaxCheck(source, mainPath)
   if (syntax) throw new Error(`bridge fails node --check: ${syntax}`)
+  const sourceHash = sha256(source)
   let applied = false
-  if (info.state === 'present' && info.bytes === Buffer.byteLength(source, 'utf8')) {
+  if (info.state === 'present' && info.sha256 === sourceHash) {
     applied = false
   } else {
     if (!flags.dryRun) {
@@ -289,7 +298,10 @@ function postCheck(source) {
 }
 
 function syntaxCheck(source, mainPath) {
-  const dir = process.env.TEMP || process.env.TMP || path.dirname(mainPath)
+  const dir = (() => {
+    const candidates = [os.tmpdir(), process.env.TEMP, process.env.TMP, path.dirname(mainPath)]
+    return candidates.find((d) => d && fs.existsSync(d)) ?? path.dirname(mainPath)
+  })()
   const checkPath = path.join(dir, `arcode-main-syntax-${process.pid}.mjs`)
   fs.writeFileSync(checkPath, source, 'utf8')
   const check = spawnSync(process.execPath, ['--check', checkPath], { encoding: 'utf8' })
@@ -326,15 +338,22 @@ const beforeBytes = Buffer.byteLength(source, 'utf8')
 
 if (isPatched(source)) {
   const problems = postCheck(source)
+  // --check reports state only: it must never install a shim/bridge or
+  // touch disk, even when the main bundle is already patched.
   let shim = null
   let bridge = null
   let shimError = null
-  try {
-    const installed = installService(mainPath, flags)
-    shim = installed.shim
-    bridge = installed.bridge
-  } catch (err) {
-    shimError = err.message
+  if (flags.check) {
+    try { shim = shimState(mainPath) } catch (err) { shim = { state: 'error', error: err.message } }
+    try { bridge = bridgeState(mainPath) } catch (err) { bridge = { state: 'error', error: err.message } }
+  } else {
+    try {
+      const installed = installService(mainPath, flags)
+      shim = installed.shim
+      bridge = installed.bridge
+    } catch (err) {
+      shimError = err.message
+    }
   }
   const syntaxError = problems.length ? null : syntaxCheck(source, mainPath)
   const ok = problems.length === 0 && !syntaxError && !shimError
@@ -406,16 +425,18 @@ try {
 if (flags.dryRun) {
   let shim = null
   let bridge = null
+  let shimError = null
   try {
     const installed = installService(mainPath, flags)
     shim = installed.shim
     bridge = installed.bridge
   } catch (err) {
+    shimError = err.message
     shim = { state: 'error', error: err.message }
   }
   const payload = {
-    ok: true,
-    state: 'dry-run',
+    ok: !shimError,
+    state: shimError ? 'dry-run-failed' : 'dry-run',
     main: mainPath,
     bytesBefore: beforeBytes,
     bytesAfter: Buffer.byteLength(planned.source, 'utf8'),
@@ -424,16 +445,18 @@ if (flags.dryRun) {
     changes: planned.changes,
     serviceShim: shim,
     egressBridge: bridge,
+    shimError,
   }
   emit(payload, [
-    'dry run: ' + mainPath,
+    shimError ? 'dry run failed: ' + shimError : 'dry run: ' + mainPath,
     'bytes: ' + beforeBytes + ' -> ' + payload.bytesAfter,
     'sha256 after: ' + payload.sha256After,
     ...planned.changes.map((c) => `  - ${c.id}: ${c.description} (x${c.occurrences})`),
+    ...(shimError ? ['service shim: ' + shimError] : []),
     ...(shim ? ['service shim: ' + shim.state] : []),
     ...(bridge ? ['egress bridge: ' + bridge.state] : []),
   ])
-  process.exit(0)
+  process.exit(shimError ? 1 : 0)
 }
 
 const problems = postCheck(planned.source)
