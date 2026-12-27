@@ -37,6 +37,19 @@ import zlib from 'node:zlib'
 import { spawn } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 
+// Prevent EPIPE writes (e.g. renderer closing SSE) from crashing the bridge
+process.stderr.on('error', () => {})
+process.stdout.on('error', () => {})
+process.on('uncaughtException', (e) => { if (e.code === 'EPIPE') return; console.error('[bridge] uncaught:', e.message) })
+
+// Active global /api/event SSE connections — session events are fanned out here
+const globalSseClients = new Set()
+
+// Ring-buffer of recent SSE events (last 45 s) replayed on renderer reconnect
+// to cover the gap between disconnect and the new upstream pipe being established
+const eventBuffer = []
+const EVENT_BUFFER_MS = 45000
+
 const IS_WIN = process.platform === 'win32'
 const EXE = IS_WIN ? '.exe' : ''
 const BRIDGE_MARKER = 'arcode-open-source: local egress bridge'
@@ -2132,7 +2145,7 @@ function sseFrameToEvents(frame) {
   return translated.map((event) => `data: ${JSON.stringify(event)}`)
 }
 
-function pipeTranslatedSse(upstream, res) {
+function pipeTranslatedSse(upstream, res, keepAlive = false) {
   const headersOut = { ...upstream.headers }
   delete headersOut['content-length']
   delete headersOut['content-encoding']
@@ -2159,12 +2172,43 @@ function pipeTranslatedSse(upstream, res) {
     abort()
     return
   }
+  if (keepAlive) {
+    globalSseClients.add(res)
+    res.once('close', () => globalSseClients.delete(res))
+    res.once('error', () => globalSseClients.delete(res))
+    // Inject server.connected so the renderer's SDK considers the stream live
+    try { res.write('data: {"type":"server.connected"}\n\n') } catch {}
+    // Replay buffered events to cover the gap between renderer disconnect and
+    // this new upstream pipe being ready — the engine may have already emitted
+    // execution/step/text events that would otherwise be lost
+    if (eventBuffer.length > 0) {
+      const cutoff = Date.now() - EVENT_BUFFER_MS
+      for (const ev of eventBuffer) {
+        if (ev.t > cutoff) { try { res.write(ev.data + '\n\n') } catch {} }
+      }
+    }
+    // Periodic heartbeat keeps the renderer's SSE client from timing out
+    const hb = setInterval(() => {
+      if (closed || res.writableEnded) { clearInterval(hb); return }
+      try { res.write(': heartbeat\n\n') } catch { clearInterval(hb) }
+    }, 1000)
+    res.once('close', () => clearInterval(hb))
+  }
   let pending = ''
   const writeFrame = (frame) => {
     if (closed || res.writableEnded || !frame.trim()) return
     const out = sseFrameToEvents(frame)
-    if (out.length === 0) return
-    const payload = out.join('\n\n') + '\n\n'
+    // Pass comment-only frames (heartbeats) straight through
+    const payload = out.length === 0
+      ? frame.trim() + '\n\n'
+      : out.join('\n\n') + '\n\n'
+    // Buffer non-heartbeat events so reconnecting renderers get a replay
+    if (keepAlive && out.length > 0) {
+      const now = Date.now()
+      for (const line of out) eventBuffer.push({ t: now, data: line })
+      const cutoff = now - EVENT_BUFFER_MS
+      while (eventBuffer.length && eventBuffer[0].t < cutoff) eventBuffer.shift()
+    }
     try {
       if (!res.write(payload)) {
         upstream.pause()
@@ -2639,7 +2683,8 @@ function proxyToEngine(req, res, upstreamUrl, body, authHeader) {
         /^\/(?:api|global)(?:\/session\/[^/]+)?\/event$/.test(target.pathname) &&
         String(upstream.headers['content-type'] ?? '').toLowerCase().includes('text/event-stream')
       if (sseTarget) {
-        pipeTranslatedSse(upstream, res)
+        const isGlobal = /^\/(?:api|global)\/event$/.test(target.pathname)
+        pipeTranslatedSse(upstream, res, isGlobal)
         return
       }
       const promptTarget = req.method === 'POST' && /^\/api\/session\/[^/]+\/prompt$/.test(target.pathname)
@@ -2728,6 +2773,103 @@ function proxyToEngine(req, res, upstreamUrl, body, authHeader) {
           retry.end(translated)
         })
         return
+      }
+      // After a successful prompt, poll the session message list and fan out
+      // synthetic SSE events so the renderer sees the response in real time.
+      // The renderer reconnects to /api/event after sending a prompt, creating
+      // a brief gap during which the engine's real SSE events are lost. The
+      // event buffer in pipeTranslatedSse covers events that arrived before the
+      // reconnect, but events emitted after the reconnect require this poll.
+      if (promptTarget && upstream.statusCode >= 200 && upstream.statusCode < 300) {
+        const sesMatch = /\/api\/session\/([^/]+)\/prompt/.exec(target.pathname)
+        const authHeader = headers['authorization'] ?? headers['Authorization'] ?? ''
+        if (sesMatch && globalSseClients.size > 0) {
+          const sesId = sesMatch[1]
+          const knownIds = new Set()
+          let firstPoll = true
+          let sessionRunning = false
+          let polls = 0
+          const broadcast = (obj) => {
+            const line = 'data: ' + JSON.stringify(obj)
+            for (const c of globalSseClients) {
+              if (!c.writableEnded) { try { c.write(line + '\n\n') } catch {} }
+              else globalSseClients.delete(c)
+            }
+          }
+          const doPoll = () => {
+            if (polls++ > 120) return
+            const msgReq = http.request(
+              { hostname: target.hostname, port: target.port,
+                path: '/api/session/' + sesId + '/message', method: 'GET',
+                headers: authHeader ? { authorization: authHeader } : {} },
+              (msgRes) => {
+                const ch = []
+                msgRes.on('data', d => ch.push(d))
+                msgRes.once('end', () => {
+                  try {
+                    const msgs = JSON.parse(Buffer.concat(ch).toString('utf8'))
+                    const list = Array.isArray(msgs?.data) ? msgs.data : []
+                    if (firstPoll) {
+                      firstPoll = false
+                      for (const m of list) { if (m.id) knownIds.add(m.id) }
+                      setTimeout(doPoll, 500)
+                      return
+                    }
+                    let gotIdle = false
+                    for (const msg of list) {
+                      if (!msg.id || knownIds.has(msg.id)) continue
+                      knownIds.add(msg.id)
+                      const ts = msg.time?.created ?? Date.now()
+                      if (msg.type === 'assistant' && msg.content) {
+                        if (!sessionRunning) {
+                          sessionRunning = true
+                          broadcast({ id: 'evt_' + sesId + '-xs', type: 'session.execution.started',
+                            data: { sessionID: sesId }, durable: { aggregateID: sesId, seq: Date.now(), version: 1 }, created: ts })
+                        }
+                        const model = typeof msg.model === 'object' ? msg.model
+                          : { id: String(msg.model ?? 'unknown'), providerID: 'opencode', variant: 'default' }
+                        broadcast({ id: 'evt_' + msg.id + '-ss', type: 'session.step.started',
+                          data: { sessionID: sesId, assistantMessageID: msg.id, agent: msg.agent ?? 'build',
+                            model, started: ts },
+                          durable: { aggregateID: sesId, seq: Date.now() + 1, version: 1 }, created: ts })
+                        const text = (msg.content ?? []).filter(p => p.type === 'text').map(p => p.text ?? '').join('')
+                        if (text) {
+                          broadcast({ id: 'evt_' + msg.id + '-ts', type: 'session.text.started',
+                            data: { sessionID: sesId, assistantMessageID: msg.id, ordinal: 0 },
+                            durable: { aggregateID: sesId, seq: Date.now() + 2, version: 1 }, created: ts })
+                          broadcast({ id: 'evt_' + msg.id + '-td', type: 'session.text.delta',
+                            data: { sessionID: sesId, assistantMessageID: msg.id, ordinal: 0, delta: text }, created: ts })
+                          broadcast({ id: 'evt_' + msg.id + '-te', type: 'session.text.ended',
+                            data: { sessionID: sesId, assistantMessageID: msg.id, ordinal: 0, text },
+                            durable: { aggregateID: sesId, seq: Date.now() + 3, version: 1 }, created: ts })
+                        }
+                        broadcast({ id: 'evt_' + msg.id + '-sw', type: 'session.step.streamed',
+                          data: { sessionID: sesId, assistantMessageID: msg.id },
+                          durable: { aggregateID: sesId, seq: Date.now() + 4, version: 1 }, created: ts })
+                        broadcast({ id: 'evt_' + msg.id + '-se', type: 'session.step.ended',
+                          data: { sessionID: sesId, assistantMessageID: msg.id,
+                            finish: msg.finish ?? 'stop', cost: msg.cost ?? 0, tokens: msg.tokens ?? {} },
+                          durable: { aggregateID: sesId, seq: Date.now() + 5, version: 1 }, created: ts })
+                      } else if (msg.type === 'idle') {
+                        gotIdle = true
+                      }
+                    }
+                    if (gotIdle) {
+                      sessionRunning = false
+                      broadcast({ id: 'evt_' + sesId + '-xe-' + Date.now(), type: 'session.execution.succeeded',
+                        data: { sessionID: sesId }, durable: { aggregateID: sesId, seq: Date.now() + 6, version: 1 }, created: Date.now() })
+                    } else {
+                      setTimeout(doPoll, 500)
+                    }
+                  } catch { setTimeout(doPoll, 500) }
+                })
+              }
+            )
+            msgReq.on('error', () => setTimeout(doPoll, 1000))
+            msgReq.end()
+          }
+          setTimeout(doPoll, 500)
+        }
       }
       // Stock engines return /api/skill in their own schema; rewrite it into
       // the fork renderer's Skill.Info shape before the renderer decodes it.
