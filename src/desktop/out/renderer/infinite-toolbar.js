@@ -334,10 +334,20 @@
     updateBtn.setAttribute("aria-busy", updateBusy ? "true" : "false");
   }
 
+  // Update/community APIs live under window.electron.arcode (preload bridge);
+  // accept a top-level method too so older shells keep working.
+  function updateApi(name) {
+    const nested = window.electron && window.electron.arcode
+    if (nested && typeof nested[name] === "function") return nested[name].bind(nested)
+    if (window.electron && typeof window.electron[name] === "function") return window.electron[name].bind(window.electron)
+    return null
+  }
+
   async function refreshUpdateStatus() {
-    if (!hasIPC || !window.electron.updateStatus) return;
+    const statusFn = updateApi("updateStatus");
+    if (!hasIPC || !statusFn) return;
     try {
-      const st = await window.electron.updateStatus();
+      const st = await statusFn();
       if (!st) return;
       if (st.ready) {
         updateReady = true;
@@ -367,7 +377,15 @@
     renderUpdate();
     showToast("Installing update — Arcode will restart…", 8000);
     try {
-      const res = await window.electron.installUpdate();
+      const installFn = updateApi("installUpdate");
+      if (!installFn) {
+        updateBusy = false;
+        updateError = "update bridge unavailable";
+        renderUpdate();
+        showToast("Update failed — restart Arcode to load the update bridge.", 9000);
+        return false;
+      }
+      const res = await installFn();
       if (!res || res.ok === false) {
         updateBusy = false;
         updateReady = false;
@@ -391,8 +409,12 @@
   }
 
   async function runUpdateCheck(opts = {}) {
-    if (!hasIPC) {
-      window.open("https://github.com/e2sy/arcode-opensource/releases/latest", "_blank", "noopener");
+    const checkFn = updateApi("checkForUpdate");
+    if (!hasIPC || !checkFn) {
+      const openFn = updateApi("openUpdateRelease");
+      if (openFn) openFn().catch(() => {});
+      else window.open("https://github.com/e2sy/arcode-opensource/releases/latest", "_blank", "noopener");
+      showToast("Opening the latest Arcode release on GitHub…", 5000);
       return;
     }
     if (updateBusy) return;
@@ -401,7 +423,7 @@
     updateError = "";
     renderUpdate();
     try {
-      const res = await window.electron.checkForUpdate({ force: opts.force !== false });
+      const res = await checkFn({ force: opts.force !== false });
       const status = res && res.status;
       if (status === "ready") {
         updateBusy = false;
@@ -437,8 +459,9 @@
     updateBtn.addEventListener("click", () => {
       if (updateBusy) return;
       if (updateReady) {
-        if (window.electron && window.electron.openUpdateRelease && !updateVersion) {
-          window.electron.openUpdateRelease().catch(() => {});
+        const openFn = updateApi("openUpdateRelease");
+        if (openFn && !updateVersion) {
+          openFn().catch(() => {});
           return;
         }
         installVerifiedUpdate();
@@ -446,8 +469,9 @@
       }
       runUpdateCheck({ force: true, install: true });
     });
-    if (hasIPC && window.electron.onUpdateReady) {
-      window.electron.onUpdateReady((info) => {
+    const onReadyFn = updateApi("onUpdateReady");
+    if (hasIPC && onReadyFn) {
+      onReadyFn((info) => {
         updateReady = true;
         updateBusy = false;
         updateVersion = (info && info.version) || updateVersion;
@@ -456,8 +480,9 @@
         showToast(`Arcode ${updateVersion} update downloaded — click Install to restart.`, 7000);
       });
     }
-    if (hasIPC && window.electron.onUpdateProgress) {
-      window.electron.onUpdateProgress((info) => {
+    const onProgressFn = updateApi("onUpdateProgress");
+    if (hasIPC && onProgressFn) {
+      onProgressFn((info) => {
         updateBusy = true;
         updatePercent = Math.max(0, Math.min(100, Number(info && info.percent) || 0));
         updateVersion = (info && info.version) || updateVersion;

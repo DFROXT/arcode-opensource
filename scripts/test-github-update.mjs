@@ -82,6 +82,7 @@ check('preload exposes checkForUpdate + openUpdateRelease', preload.includes('ch
 check('toolbar renders pride update button', toolbar.includes('id="ui-btn-update"') && toolbar.includes('#e40303') && toolbar.includes('#ff8c00') && toolbar.includes('#ffed00') && toolbar.includes('#008026') && toolbar.includes('#24408e') && toolbar.includes('#732982'))
 check('toolbar animates pride stripes', toolbar.includes('@keyframes pride-stripes') && toolbar.includes('animation: pride-stripes'))
 check('toolbar wires update flow', toolbar.includes('checkForUpdate') && toolbar.includes('installUpdate') && toolbar.includes('onUpdateReady'))
+check('toolbar uses preload arcode namespace', toolbar.includes('window.electron.arcode') && !/window\.electron\.(checkForUpdate|installUpdate|updateStatus|onUpdateReady|onUpdateProgress)/.test(toolbar))
 
 if (failed) {
   console.error(`GITHUB UPDATE: FAIL (${failed} failed)`)
