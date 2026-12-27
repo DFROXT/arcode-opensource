@@ -61,7 +61,10 @@ const MAX_BURNT = 200
 const USAGE_LEDGER_ENTRY = 'arcode-usage.json'
 const USAGE_SAVE_DEBOUNCE_MS = 500
 const MAX_USAGE_RECENT = 50
-const MAX_SKILL_RESPONSE_BYTES = 8 * 1024 * 1024
+const MAX_SKILL_RESPONSE_BYTES = 64 * 1024 * 1024
+const MAX_EGRESS_REQUEST_BYTES = 1024 * 1024
+const MAX_ENGINE_REQUEST_BYTES = 32 * 1024 * 1024
+const MAX_PROMPT_ERROR_BYTES = 16 * 1024 * 1024
 
 const METHODS = [
   'auto',
@@ -693,8 +696,8 @@ async function refreshCapabilities(caps, root) {
     const status = await run(exe, ['status'], { timeout: 5000 })
     const text = (status.stdout || status.stderr).trim()
     caps.warpStatusText = text.split(/\r?\n/)[0] || 'Unknown'
-    caps.warpConnected = warpStatusConnected(text)
     caps.warpProxyOpen = await portOpen(warpProxyPort())
+    caps.warpConnected = warpStatusConnected(text) && caps.warpProxyOpen
   } else {
     caps.warpConnected = false
     caps.warpProxyOpen = false
@@ -741,6 +744,42 @@ function readTail(file, max = 400) {
   }
 }
 
+function killChildTree(child, signal = 'SIGTERM') {
+  if (!child || child.exitCode !== null || child.signalCode !== null) return false
+  try {
+    if (!IS_WIN && child.pid) {
+      try { process.kill(-child.pid, signal); return true } catch {}
+    }
+    return child.kill(signal)
+  } catch {
+    return false
+  }
+}
+
+function waitForChildExit(child, timeoutMs = 2000) {
+  return new Promise((resolve) => {
+    if (!child || child.exitCode !== null || child.signalCode !== null) return resolve(true)
+    let settled = false
+    const finish = (exited) => {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
+      resolve(exited)
+    }
+    const timer = setTimeout(() => finish(false), timeoutMs)
+    child.once('exit', () => finish(true))
+    child.once('error', () => finish(false))
+  })
+}
+
+async function stopChild(child, timeoutMs = 2000) {
+  if (!child || child.exitCode !== null || child.signalCode !== null) return
+  killChildTree(child, 'SIGTERM')
+  if (await waitForChildExit(child, timeoutMs)) return
+  killChildTree(child, 'SIGKILL')
+  await waitForChildExit(child, 500)
+}
+
 async function freePort(from) {
   for (let port = from; port < from + 200; port += 1) {
     if (!(await portOpen(port))) return port
@@ -748,13 +787,90 @@ async function freePort(from) {
   throw new Error(`no free loopback port near ${from}`)
 }
 
+function torrcQuote(value) {
+  return '"' + String(value).replace(/\\/g, '/').replace(/"/g, '\\"') + '"'
+}
+
+function qualifyTorControlReply(lines) {
+  for (const line of lines) {
+    const match = /^(\d{3})([ -])(.*)$/.exec(line)
+    if (!match) continue
+    const code = Number(match[1])
+    if (match[2] === ' ') return { code, text: match[3] }
+  }
+  return { code: 0, text: lines.join('\n') }
+}
+
+function torControlRequest(port, command, timeoutMs = 5000) {
+  return new Promise((resolve, reject) => {
+    const socket = net.connect({ host: '127.0.0.1', port })
+    let buffer = ''
+    let settled = false
+    const finish = (err, value) => {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
+      try { socket.destroy() } catch {}
+      if (err) reject(err)
+      else resolve(value)
+    }
+    const timer = setTimeout(() => finish(new Error('Tor control port timed out')), timeoutMs)
+    socket.once('connect', () => {
+      try { socket.write(command + '\r\n') } catch (err) { finish(err) }
+    })
+    socket.on('data', (chunk) => {
+      buffer += chunk.toString('utf8')
+      for (;;) {
+        const nl = buffer.indexOf('\n')
+        if (nl < 0) break
+        const line = buffer.slice(0, nl).replace(/\r$/, '')
+        buffer = buffer.slice(nl + 1)
+        const match = /^(\d{3})([ -])(.*)$/.exec(line)
+        if (!match) continue
+        if (match[2] === ' ') {
+          const lines = [line]
+          finish(null, { code: Number(match[1]), text: match[3], lines })
+          return
+        }
+      }
+      if (buffer.length > 65536) finish(new Error('Tor control response too large'))
+    })
+    socket.once('error', (err) => finish(err))
+    socket.once('close', () => {
+      if (!settled) finish(new Error('Tor control connection closed before reply'))
+    })
+  })
+}
+
+async function tryTorCookieAuth(port, cookieFile) {
+  if (!cookieFile) return false
+  let cookie = null
+  try { cookie = await fsp.readFile(cookieFile) } catch { return false }
+  if (!cookie || cookie.length === 0 || cookie.length > 64) return false
+  const reply = await torControlRequest(port, `AUTHENTICATE ${cookie.toString('hex')}`)
+  return reply.code === 250
+}
+
+async function authenticateTor(port, tor) {
+  if (await tryTorCookieAuth(port, tor.cookie)) return true
+  let info
+  try { info = await torControlRequest(port, 'PROTOCOLINFO 1') } catch { return false }
+  const joined = info.lines.join('\n')
+  const match = /COOKIEFILE="((?:\\.|[^"])*)"/.exec(joined)
+  if (match) {
+    const cookieFile = match[1].replace(/\\(.)/g, '$1')
+    if (await tryTorCookieAuth(port, cookieFile)) return true
+  }
+  return false
+}
+
 async function ensureTor(root) {
   const tor = torPaths(root)
   if (!fs.existsSync(tor.exe)) throw new Error(`tor not found (looked for ${tor.exe}). Install Tor or restore app/deps/tor.`)
   if (await portOpen(tor.socksPort) && await portOpen(tor.controlPort)) return { started: false, ...tor }
-  // Another Tor can own the SOCKS port without exposing our control port;
+  // Another Tor can own either port without exposing the matching pair;
   // move to a free pair instead of failing to bind.
-  if (await portOpen(tor.socksPort)) {
+  if (await portOpen(tor.socksPort) || await portOpen(tor.controlPort)) {
     tor.socksPort = await freePort(tor.socksPort + 2)
     tor.controlPort = await freePort(tor.controlPort + 2)
   }
@@ -768,13 +884,26 @@ async function ensureTor(root) {
     `SocksPort 127.0.0.1:${tor.socksPort}`,
     `ControlPort 127.0.0.1:${tor.controlPort}`,
     'CookieAuthentication 1',
-    `DataDirectory ${tor.data}`,
-    `Log notice file ${tor.log}`,
+    `DataDirectory ${torrcQuote(tor.data)}`,
+    `Log notice file ${torrcQuote(tor.log)}`,
   ]
-  if (fs.existsSync(tor.geoip)) {
-    lines.push(`GeoIPFile ${path.join(tor.geoip, 'geoip')}`)
-    lines.push(`GeoIPv6File ${path.join(tor.geoip, 'geoip6')}`)
-  }
+  let geoipFile = ''
+  let geoip6File = ''
+  try {
+    const stat = fs.statSync(tor.geoip)
+    if (stat.isDirectory()) {
+      const main = path.join(tor.geoip, 'geoip')
+      const v6 = path.join(tor.geoip, 'geoip6')
+      if (fs.existsSync(main)) geoipFile = main
+      if (fs.existsSync(v6)) geoip6File = v6
+    } else if (stat.isFile()) {
+      geoipFile = tor.geoip
+      const v6 = path.join(path.dirname(tor.geoip), 'geoip6')
+      if (fs.existsSync(v6)) geoip6File = v6
+    }
+  } catch {}
+  if (geoipFile) lines.push(`GeoIPFile ${torrcQuote(geoipFile)}`)
+  if (geoip6File) lines.push(`GeoIPv6File ${torrcQuote(geoip6File)}`)
   await fsp.writeFile(tor.rc, lines.join('\n') + '\n', 'utf8')
 
   const child = spawn(tor.exe, ['-f', tor.rc], {
@@ -787,7 +916,8 @@ async function ensureTor(root) {
   const err = fs.createWriteStream(tor.errLog)
   child.stdout?.pipe(out)
   child.stderr?.pipe(err)
-  child.once('close', () => { out.end(); err.end() })
+  child.once('error', () => { try { out.end(); err.end() } catch {} })
+  child.once('close', () => { try { out.end(); err.end() } catch {} })
 
   const deadline = Date.now() + 60000
   while (Date.now() < deadline) {
@@ -800,6 +930,7 @@ async function ensureTor(root) {
     }
     await new Promise((r) => setTimeout(r, 250))
   }
+  await stopChild(child, 1000)
   throw new Error('Tor did not open its SOCKS and control ports within 60s. See ' + tor.errLog)
 }
 
@@ -810,20 +941,14 @@ async function rotateTor(root) {
     const first = await trace(tor.socksPort, curl)
     if (first.ok) return { ok: true, trace: first, note: 'Tor circuit started' }
   }
-  const response = await new Promise((resolve, reject) => {
-    const socket = net.connect({ host: '127.0.0.1', port: tor.controlPort })
-    let buffer = ''
-    const timer = setTimeout(() => { socket.destroy(); reject(new Error('Tor control port timed out')) }, 5000)
-    socket.once('connect', () => socket.write('AUTHENTICATE ""\r\nSIGNAL NEWNYM\r\nQUIT\r\n'))
-    socket.on('data', (chunk) => { buffer += chunk.toString('utf8') })
-    socket.once('close', () => {
-      clearTimeout(timer)
-      if (/250[- ]OK/.test(buffer)) resolve(true)
-      else reject(new Error('Tor SIGNAL NEWNYM rejected: ' + buffer.trim().slice(0, 160)))
-    })
-    socket.once('error', (err) => { clearTimeout(timer); reject(err) })
-  })
-  if (!response) throw new Error('Tor SIGNAL NEWNYM failed')
+  if (!(await authenticateTor(tor.controlPort, tor))) {
+    throw new Error('Tor control authentication failed: unable to read control_auth_cookie')
+  }
+  const signal = await torControlRequest(tor.controlPort, 'SIGNAL NEWNYM')
+  if (signal.code !== 250) {
+    throw new Error('Tor SIGNAL NEWNYM rejected: ' + (signal.text || signal.lines.join(' ')).slice(0, 160))
+  }
+  try { await torControlRequest(tor.controlPort, 'QUIT', 1000) } catch {}
   await new Promise((r) => setTimeout(r, 1200))
   const after = await trace(tor.socksPort, curl)
   if (!after.ok) throw new Error('Tor circuit did not pass traffic: ' + after.error)
@@ -831,26 +956,49 @@ async function rotateTor(root) {
 }
 
 function parseWireguardConf(text) {
-  const sections = {}
+  const sections = { interface: [], peers: [] }
   let current = ''
-  for (const line of text.split(/\r?\n/)) {
+  let peer = null
+  for (const line of String(text ?? '').split(/\r?\n/)) {
     const trimmed = line.trim()
     if (!trimmed || trimmed.startsWith('#') || trimmed.startsWith(';')) continue
     const header = /^\[([^\]]+)\]$/.exec(trimmed)
-    if (header) { current = header[1]; sections[current] = sections[current] ?? []; continue }
+    if (header) {
+      current = header[1].trim().toLowerCase()
+      if (current === 'peer') {
+        peer = []
+        sections.peers.push(peer)
+      } else {
+        peer = null
+        if (!sections[current]) sections[current] = []
+      }
+      continue
+    }
     const eq = trimmed.indexOf('=')
-    if (eq > 0 && current) sections[current].push([trimmed.slice(0, eq).trim(), trimmed.slice(eq + 1).trim()])
+    if (eq <= 0) continue
+    const key = trimmed.slice(0, eq).trim()
+    const value = trimmed.slice(eq + 1).trim()
+    if (current === 'peer') {
+      if (!peer) {
+        peer = []
+        sections.peers.push(peer)
+      }
+      peer.push([key, value])
+    } else if (current) {
+      if (!sections[current]) sections[current] = []
+      sections[current].push([key, value])
+    }
   }
   return sections
 }
 
 function wireproxyConfig(profileText, listenPort) {
   const parsed = parseWireguardConf(profileText)
-  if (!parsed.Interface || !parsed.Peer) throw new Error('Invalid WireGuard .conf: missing [Interface] or [Peer]')
-  const find = (arr, key) => arr.find(([k]) => k.toLowerCase() === key)?.[1]
-  const privateKey = find(parsed.Interface, 'PrivateKey')
-  const address = find(parsed.Interface, 'Address')
-  const dns = find(parsed.Interface, 'DNS')
+  if (!parsed.interface.length || !parsed.peers.length) throw new Error('Invalid WireGuard .conf: missing [Interface] or [Peer]')
+  const find = (entries, key) => entries.find(([k]) => k.toLowerCase() === key.toLowerCase())?.[1]
+  const privateKey = find(parsed.interface, 'PrivateKey')
+  const address = find(parsed.interface, 'Address')
+  const dns = find(parsed.interface, 'DNS')
   if (!privateKey) throw new Error('Invalid WireGuard .conf: missing PrivateKey')
   const lines = [
     `[Interface]`,
@@ -859,12 +1007,12 @@ function wireproxyConfig(profileText, listenPort) {
     ...(dns ? [`DNS = ${dns}`] : []),
     '',
   ]
-  for (const peer of parsed.Peer) {
+  for (const peer of parsed.peers) {
     const block = []
     for (const [k, v] of peer) block.push(`${k} = ${v}`)
     lines.push('[Peer]', ...block, '')
   }
-  lines.push(`[Socks5]`, `BindAddress = 127.0.0.1:${listenPort}`, `Username = `, `Password = `)
+  lines.push(`[Socks5]`, `BindAddress = 127.0.0.1:${listenPort}`)
   return lines.join('\n')
 }
 
@@ -873,34 +1021,54 @@ let activeWireproxyPort = null
 async function rotateWireguard(config, root, startPort = 9080) {
   const exe = wireproxyPath(root)
   if (!fs.existsSync(exe)) throw new Error(`wireproxy not found (looked for ${exe}). Restore app/deps/wireproxy or add wireproxy to PATH.`)
-  const enabled = (config.wireguardProfiles ?? []).filter((p) => p.enabled !== false && p.conf)
+  const enabled = (config.wireguardProfiles ?? [])
+    .map((p) => ({ profile: p, text: p?.conf || p?.configText || '' }))
+    .filter((p) => p.profile.enabled !== false && p.text)
   if (enabled.length === 0) throw new Error('No WireGuard .conf profiles configured')
   const curl = curlBinary(root)
   const nextIndex = ((config.activeWireguardIndex ?? -1) + 1) % enabled.length
-  const profile = enabled[nextIndex]
-  const proxyPort = startPort + (nextIndex % 20)
-  const runtimeDir = path.join(os.tmpdir(), 'arcode-egress-wg')
-  await fsp.mkdir(runtimeDir, { recursive: true })
-  const confFile = path.join(runtimeDir, `wg-${nextIndex}.conf`)
-  await fsp.writeFile(confFile, wireproxyConfig(profile.conf, proxyPort), 'utf8')
-
-  if (wireproxyChild && !wireproxyChild.killed) {
-    try { wireproxyChild.kill('SIGTERM') } catch {}
+  const { profile, text } = enabled[nextIndex]
+  if (wireproxyChild) {
+    await stopChild(wireproxyChild, 2000)
     wireproxyChild = null
+    activeWireproxyPort = null
   }
+  const proxyPort = await freePort(startPort + (nextIndex % 20))
+  const runtimeDir = path.join(os.tmpdir(), 'arcode-egress-wg')
+  await fsp.mkdir(runtimeDir, { recursive: true, mode: 0o700 })
+  try { await fsp.chmod(runtimeDir, 0o700) } catch {}
+  const confFile = path.join(runtimeDir, `wg-${process.pid}-${nextIndex}.conf`)
+  await fsp.writeFile(confFile, wireproxyConfig(text, proxyPort), { encoding: 'utf8', mode: 0o600 })
+  try { await fsp.chmod(confFile, 0o600) } catch {}
+
   const child = spawn(exe, ['-c', confFile], { detached: true, windowsHide: true, stdio: 'ignore' })
-  child.unref()
   wireproxyChild = child
+  let spawnError = null
+  child.once('error', (err) => { spawnError = err })
+  child.unref()
   const deadline = Date.now() + 8000
   let verified = null
-  while (Date.now() < deadline) {
-    if (await portOpen(proxyPort)) {
-      verified = await trace(proxyPort, curl)
-      if (verified.ok) break
+  let exited = false
+  try {
+    while (Date.now() < deadline) {
+      if (spawnError) throw new Error('wireproxy failed to start: ' + spawnError.message)
+      if (child.exitCode !== null) { exited = true; break }
+      if (await portOpen(proxyPort)) {
+        verified = await trace(proxyPort, curl)
+        if (verified.ok) break
+      }
+      await new Promise((r) => setTimeout(r, 300))
     }
-    await new Promise((r) => setTimeout(r, 300))
+  } catch (err) {
+    await stopChild(child, 1000)
+    if (wireproxyChild === child) wireproxyChild = null
+    throw err
   }
-  if (!verified?.ok) throw new Error('WireGuard tunnel did not pass traffic: ' + (verified?.error ?? 'SOCKS port closed'))
+  if (!verified?.ok) {
+    await stopChild(child, 1000)
+    if (wireproxyChild === child) wireproxyChild = null
+    throw new Error(`WireGuard tunnel did not pass traffic: ${exited ? `wireproxy exited (code ${child.exitCode})` : (verified?.error ?? 'SOCKS port closed')}`)
+  }
   config.activeWireguardIndex = nextIndex
   activeWireproxyPort = proxyPort
   return { ok: true, trace: verified, socksPort: proxyPort, profile: profile.name ?? profile.id }
@@ -909,17 +1077,23 @@ async function rotateWireguard(config, root, startPort = 9080) {
 function proxyTrace(proxy, curl, viaWarp) {
   const url = typeof proxy === 'string' ? proxy : proxy.url
   const parsed = new URL(url)
-  const host = parsed.hostname
-  const port = Number(parsed.port || (parsed.protocol === 'https:' ? 443 : 1080))
+  const host = parsed.hostname.replace(/^\[|\]$/g, '')
+  const port = Number(parsed.port || (parsed.protocol === 'socks5:' || parsed.protocol === 'socks5h:' ? 1080 : parsed.protocol === 'https:' ? 443 : 80))
   const args = ['-sS', '--max-time', String(TRACE_TIMEOUT_MS / 1000)]
-  if (viaWarp) args.push('--socks5-hostname', `127.0.0.1:${warpProxyPort()}`)
+  if (viaWarp) {
+    args.push('--preproxy', `socks5h://127.0.0.1:${warpProxyPort()}`)
+  }
   if (parsed.protocol === 'socks5:' || parsed.protocol === 'socks5h:') {
     args.push('--socks5-hostname', `${host}:${port}`)
   } else {
     args.push('--proxy', `${parsed.protocol}//${host}:${port}`)
   }
   if (parsed.username || parsed.password) {
-    args.push('--proxy-userpwd', `${decodeURIComponent(parsed.username)}:${decodeURIComponent(parsed.password)}`)
+    let username = ''
+    let password = ''
+    try { username = decodeURIComponent(parsed.username) } catch { username = parsed.username }
+    try { password = decodeURIComponent(parsed.password) } catch { password = parsed.password }
+    args.push('--proxy-user', `${username}:${password}`)
   }
   args.push(traceUrl())
   return run(curl, args, { timeout: TRACE_TIMEOUT_MS + 2000 }).then((result) => {
@@ -972,6 +1146,7 @@ async function rotateWorker(config, root) {
 }
 
 let sshChild = null
+let sshChildStderr = ''
 let activeSshPort = null
 async function rotateSsh(config, root) {
   const ssh = pathLookup([`ssh${EXE}`, 'ssh'])
@@ -980,29 +1155,58 @@ async function rotateSsh(config, root) {
   if (tunnels.length === 0) throw new Error('No SSH tunnels configured')
   const index = ((config.activeSshIndex ?? -1) + 1) % tunnels.length
   const tunnel = tunnels[index]
-  const port = 1080 + (index % 20)
-  const args = ['-N', '-D', `127.0.0.1:${port}`, '-C', '-o', 'ServerAliveInterval=30', '-o', 'ExitOnForwardFailure=yes']
+  if (sshChild) {
+    await stopChild(sshChild, 2000)
+    sshChild = null
+    activeSshPort = null
+  }
+  const port = await freePort(1080 + (index % 20))
+  const args = [
+    '-N',
+    '-D', `127.0.0.1:${port}`,
+    '-C',
+    '-o', 'BatchMode=yes',
+    '-o', 'ConnectTimeout=15',
+    '-o', 'ServerAliveInterval=30',
+    '-o', 'ExitOnForwardFailure=yes',
+  ]
   if (tunnel.identityFile) args.push('-i', tunnel.identityFile)
   if (tunnel.port) args.push('-p', String(tunnel.port))
   args.push(`${tunnel.username ? tunnel.username + '@' : ''}${tunnel.host}`)
-  if (sshChild && !sshChild.killed) {
-    try { sshChild.kill('SIGTERM') } catch {}
-    sshChild = null
-  }
-  const child = spawn(ssh, args, { detached: true, windowsHide: true, stdio: 'ignore' })
-  child.unref()
+  const child = spawn(ssh, args, {
+    detached: true,
+    windowsHide: true,
+    stdio: ['ignore', 'ignore', 'pipe'],
+  })
   sshChild = child
+  sshChildStderr = ''
+  child.on('error', (err) => { sshChildStderr = (sshChildStderr + '\n' + String(err.message ?? err)).slice(-8192) })
+  child.stderr?.on('data', (chunk) => { sshChildStderr = (sshChildStderr + chunk.toString('utf8')).slice(-8192) })
+  child.unref()
   const curl = curlBinary(root)
   const deadline = Date.now() + 10000
   let verified = null
-  while (Date.now() < deadline) {
-    if (await portOpen(port)) {
-      verified = await trace(port, curl)
-      if (verified.ok) break
+  let exited = false
+  try {
+    while (Date.now() < deadline) {
+      if (child.exitCode !== null) { exited = true; break }
+      if (await portOpen(port)) {
+        verified = await trace(port, curl)
+        if (verified.ok) break
+      }
+      await new Promise((r) => setTimeout(r, 300))
     }
-    await new Promise((r) => setTimeout(r, 300))
+  } catch (err) {
+    await stopChild(child, 1000)
+    if (sshChild === child) sshChild = null
+    throw err
   }
-  if (!verified?.ok) throw new Error('SSH dynamic tunnel did not pass traffic: ' + (verified?.error ?? 'port closed'))
+  if (!verified?.ok) {
+    const tail = sshChildStderr.trim()
+    await stopChild(child, 1000)
+    if (sshChild === child) sshChild = null
+    throw new Error(`SSH dynamic tunnel did not pass traffic: ${exited ? `ssh exited (code ${child.exitCode})` : (verified?.error ?? 'port closed')}${tail ? `: ${tail.slice(0, 300)}` : ''}`)
+  }
   config.activeSshIndex = index
   activeSshPort = port
   return { ok: true, trace: verified, socksPort: port, host: tunnel.host }
@@ -1199,71 +1403,144 @@ function activeEgressProxyUrl(config, caps) {
   return pickProxyPool()
 }
 
+function bareHost(host) {
+  return String(host ?? '').replace(/^\[|\]$/g, '')
+}
+
+function formatHostPort(host, port) {
+  const value = bareHost(host)
+  return `${value.includes(':') ? `[${value}]` : value}:${port}`
+}
+
+function decodeCredential(value) {
+  try { return decodeURIComponent(value) } catch { return value }
+}
+
 function connectViaSocks5(proxyUrl, targetHost, targetPort) {
   return new Promise((resolve, reject) => {
-    const proxy = new URL(proxyUrl)
-    const socket = net.connect(Number(proxy.port || 1080), proxy.hostname)
-    const fail = (err) => {
+    let proxy
+    try { proxy = new URL(proxyUrl) } catch { reject(new Error('Invalid SOCKS5 proxy URL')); return }
+    const proxyHost = bareHost(proxy.hostname)
+    const socket = net.connect(Number(proxy.port || 1080), proxyHost)
+    const host = bareHost(targetHost)
+    const user = decodeCredential(proxy.username || '')
+    const pass = decodeCredential(proxy.password || '')
+    const hasAuth = Boolean(user || pass)
+    const userBuf = Buffer.from(user, 'utf8')
+    const passBuf = Buffer.from(pass, 'utf8')
+    if (userBuf.length > 255 || passBuf.length > 255) {
       socket.destroy()
-      reject(err)
+      reject(new Error('SOCKS5 credentials exceed 255 bytes'))
+      return
     }
-    socket.once('error', fail)
-    const hasAuth = Boolean(proxy.username || proxy.password)
-    socket.once('connect', () => {
-      socket.write(hasAuth ? Buffer.from([0x05, 0x02, 0x00, 0x02]) : Buffer.from([0x05, 0x01, 0x00]))
-    })
+    let settled = false
     let stage = 'greeting'
     let buf = Buffer.alloc(0)
+    const finish = (err, value) => {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
+      socket.off('data', onData)
+      socket.off('error', onError)
+      socket.off('end', onEnd)
+      socket.off('close', onEnd)
+      if (err) {
+        socket.destroy()
+        reject(err)
+      } else {
+        resolve(value)
+      }
+    }
+    const fail = (err) => finish(err)
+    const onError = (err) => fail(err || new Error('SOCKS5 socket error'))
+    const onEnd = () => fail(new Error('SOCKS5 proxy closed before handshake completed'))
+    const timer = setTimeout(() => fail(new Error('SOCKS5 handshake timed out')), 12000)
+    socket.on('error', onError)
+    socket.on('end', onEnd)
+    socket.on('close', onEnd)
+    socket.once('connect', () => {
+      const methods = hasAuth ? [0x00, 0x02] : [0x00]
+      socket.write(Buffer.from([0x05, methods.length, ...methods]))
+    })
     const sendConnect = () => {
-      const hostBuf = Buffer.from(targetHost, 'utf8')
-      const req = Buffer.alloc(7 + hostBuf.length)
+      const hostBuf = Buffer.from(host, 'utf8')
+      if (hostBuf.length > 255) {
+        fail(new Error('SOCKS5 target host exceeds 255 bytes'))
+        return
+      }
+      const isV4 = net.isIPv4(host)
+      let req
+      if (isV4) {
+        req = Buffer.alloc(10)
+        req[3] = 0x01
+        for (let i = 0; i < 4; i += 1) req[4 + i] = Number(host.split('.')[i])
+        req.writeUInt16BE(targetPort, 8)
+      } else {
+        req = Buffer.alloc(7 + hostBuf.length)
+        req[3] = 0x03
+        req[4] = hostBuf.length
+        hostBuf.copy(req, 5)
+        req.writeUInt16BE(targetPort, 5 + hostBuf.length)
+      }
       req[0] = 0x05
       req[1] = 0x01
       req[2] = 0x00
-      req[3] = 0x03
-      req[4] = hostBuf.length
-      hostBuf.copy(req, 5)
-      req.writeUInt16BE(targetPort, 5 + hostBuf.length)
       stage = 'connect'
       socket.write(req)
     }
     const onData = (chunk) => {
       buf = Buffer.concat([buf, chunk])
+      if (buf.length > 4096) {
+        fail(new Error('SOCKS5 handshake response too large'))
+        return
+      }
       if (stage === 'greeting') {
         if (buf.length < 2) return
         const [ver, method] = buf
         buf = buf.subarray(2)
-        if (ver !== 0x05 || method === 0xff) {
+        if (ver !== 0x05) {
           fail(new Error('SOCKS5 handshake rejected'))
           return
         }
         if (method === 0x02) {
-          const u = Buffer.from(decodeURIComponent(proxy.username), 'utf8')
-          const p = Buffer.from(decodeURIComponent(proxy.password), 'utf8')
-          const authBuf = Buffer.alloc(3 + u.length + p.length)
+          if (!hasAuth) {
+            fail(new Error('SOCKS5 proxy requested authentication without credentials'))
+            return
+          }
+          const authBuf = Buffer.alloc(3 + userBuf.length + passBuf.length)
           authBuf[0] = 0x01
-          authBuf[1] = u.length
-          u.copy(authBuf, 2)
-          authBuf[2 + u.length] = p.length
-          p.copy(authBuf, 3 + u.length)
+          authBuf[1] = userBuf.length
+          userBuf.copy(authBuf, 2)
+          authBuf[2 + userBuf.length] = passBuf.length
+          passBuf.copy(authBuf, 3 + userBuf.length)
           stage = 'auth'
           socket.write(authBuf)
-        } else {
-          sendConnect()
+          return
         }
+        if (method !== 0x00) {
+          fail(new Error('SOCKS5 handshake rejected'))
+          return
+        }
+        sendConnect()
+        return
       }
       if (stage === 'auth') {
         if (buf.length < 2) return
-        const status = buf[1]
+        const [ver, status] = buf
         buf = buf.subarray(2)
-        if (status !== 0x00) {
+        if (ver !== 0x01 || status !== 0x00) {
           fail(new Error('SOCKS5 authentication failed'))
           return
         }
         sendConnect()
+        return
       }
       if (stage === 'connect') {
         if (buf.length < 4) return
+        if (buf[0] !== 0x05) {
+          fail(new Error('SOCKS5 connect reply malformed'))
+          return
+        }
         const rep = buf[1]
         const atyp = buf[3]
         let needed = 0
@@ -1281,11 +1558,9 @@ function connectViaSocks5(proxyUrl, targetHost, targetPort) {
           fail(new Error(`SOCKS5 connect failed with code ${rep}`))
           return
         }
-        socket.off('data', onData)
-        socket.off('error', fail)
         const leftover = buf.subarray(needed)
         if (leftover.length) socket.unshift(leftover)
-        resolve(socket)
+        finish(null, socket)
       }
     }
     socket.on('data', onData)
@@ -1294,68 +1569,108 @@ function connectViaSocks5(proxyUrl, targetHost, targetPort) {
 
 function connectViaHttpProxy(proxyUrl, targetHost, targetPort) {
   return new Promise((resolve, reject) => {
-    const proxy = new URL(proxyUrl)
+    let proxy
+    try { proxy = new URL(proxyUrl) } catch { reject(new Error('Invalid HTTP proxy URL')); return }
     const isHttpsProxy = proxy.protocol === 'https:'
+    const proxyHost = bareHost(proxy.hostname)
     const port = Number(proxy.port || (isHttpsProxy ? 443 : 8080))
     const socket = isHttpsProxy
-      ? tls.connect({ host: proxy.hostname, port, servername: proxy.hostname })
-      : net.connect(port, proxy.hostname)
-    const fail = (err) => {
-      socket.destroy()
-      reject(err)
-    }
-    socket.once('error', fail)
-    socket.once(isHttpsProxy ? 'secureConnect' : 'connect', () => {
-      const lines = [
-        `CONNECT ${targetHost}:${targetPort} HTTP/1.1`,
-        `Host: ${targetHost}:${targetPort}`,
-      ]
-      if (proxy.username || proxy.password) {
-        const creds = Buffer.from(`${decodeURIComponent(proxy.username)}:${decodeURIComponent(proxy.password)}`, 'utf8').toString('base64')
-        lines.push(`Proxy-Authorization: Basic ${creds}`)
-      }
-      lines.push('', '')
-      socket.write(lines.join('\r\n'))
-    })
+      ? tls.connect({
+          host: proxyHost,
+          port,
+          servername: net.isIP(proxyHost) ? undefined : proxyHost,
+        })
+      : net.connect(port, proxyHost)
+    let settled = false
     let buf = Buffer.alloc(0)
+    const cleanup = () => {
+      clearTimeout(timer)
+      socket.off('data', onData)
+      socket.off('error', onError)
+      socket.off('end', onEnd)
+      socket.off('close', onEnd)
+    }
+    const finish = (err, value) => {
+      if (settled) return
+      settled = true
+      cleanup()
+      if (err) {
+        socket.destroy()
+        reject(err)
+      } else {
+        resolve(value)
+      }
+    }
+    const onError = (err) => finish(err || new Error('HTTP proxy socket error'))
+    const onEnd = () => finish(new Error('HTTP proxy closed before CONNECT completed'))
+    const timer = setTimeout(() => finish(new Error('HTTP proxy CONNECT timed out')), 12000)
+    socket.on('error', onError)
+    socket.on('end', onEnd)
+    socket.on('close', onEnd)
     const onData = (chunk) => {
       buf = Buffer.concat([buf, chunk])
+      if (buf.length > 65536) {
+        finish(new Error('HTTP proxy CONNECT response too large'))
+        return
+      }
       const endIdx = buf.indexOf('\r\n\r\n')
       if (endIdx === -1) return
       const head = buf.subarray(0, endIdx).toString('latin1')
       const statusMatch = /^HTTP\/1\.[01]\s+(\d{3})/.exec(head)
       if (!statusMatch || Number(statusMatch[1]) !== 200) {
-        fail(new Error(`HTTP proxy CONNECT failed: ${head.split('\r\n')[0]}`))
+        finish(new Error(`HTTP proxy CONNECT failed: ${head.split('\r\n')[0]}`))
         return
       }
-      socket.off('data', onData)
-      socket.off('error', fail)
       const leftover = buf.subarray(endIdx + 4)
       if (leftover.length) socket.unshift(leftover)
-      resolve(socket)
+      finish(null, socket)
     }
     socket.on('data', onData)
+    socket.once(isHttpsProxy ? 'secureConnect' : 'connect', () => {
+      const authority = formatHostPort(targetHost, targetPort)
+      const lines = [
+        `CONNECT ${authority} HTTP/1.1`,
+        `Host: ${authority}`,
+        'Proxy-Connection: keep-alive',
+      ]
+      if (proxy.username || proxy.password) {
+        const creds = Buffer.from(`${decodeCredential(proxy.username)}:${decodeCredential(proxy.password)}`, 'utf8').toString('base64')
+        lines.push(`Proxy-Authorization: Basic ${creds}`)
+      }
+      lines.push('', '')
+      socket.write(lines.join('\r\n'))
+    })
   })
 }
 
 function makeProxiedConnection(proxyUrl, target) {
   const isHttps = target.protocol === 'https:'
+  const targetHost = bareHost(target.hostname)
   const targetPort = Number(target.port || (isHttps ? 443 : 80))
   const isSocks = /^socks5h?:/i.test(proxyUrl)
   return (_options, callback) => {
+    let called = false
+    const done = (err, sock) => {
+      if (called) return
+      called = true
+      callback(err, sock)
+    }
     const connector = isSocks
-      ? connectViaSocks5(proxyUrl, target.hostname, targetPort)
-      : connectViaHttpProxy(proxyUrl, target.hostname, targetPort)
+      ? connectViaSocks5(proxyUrl, targetHost, targetPort)
+      : connectViaHttpProxy(proxyUrl, targetHost, targetPort)
     connector
       .then((tunnel) => {
         if (isHttps) {
-          const tlsSocket = tls.connect({ socket: tunnel, servername: target.hostname })
-          callback(null, tlsSocket)
+          const tlsSocket = tls.connect({
+            socket: tunnel,
+            servername: net.isIP(targetHost) ? undefined : targetHost,
+          })
+          done(null, tlsSocket)
         } else {
-          callback(null, tunnel)
+          done(null, tunnel)
         }
       })
-      .catch((err) => callback(err))
+      .catch((err) => done(err))
   }
 }
 
@@ -1414,10 +1729,19 @@ function proxyToUpstream(req, res, profile, egressProxyUrl, stripPrefix = '', se
     headers,
   }
   if (egressProxyUrl) {
-    reqOpts.agent = false
     reqOpts.createConnection = makeProxiedConnection(egressProxyUrl, target)
   }
   const forwarded = client.request(reqOpts, (upstream) => {
+    const cleanup = () => {
+      try { upstream.destroy() } catch {}
+      try { forwarded.destroy() } catch {}
+    }
+    upstream.once('error', () => {
+      if (!res.headersSent) sendJson(res, 502, { error: 'Upstream response failed' })
+      else res.destroy()
+    })
+    res.once('close', cleanup)
+    res.once('error', cleanup)
     const outHeaders = { ...upstream.headers }
     delete outHeaders['transfer-encoding']
     delete outHeaders.connection
@@ -1429,6 +1753,8 @@ function proxyToUpstream(req, res, profile, egressProxyUrl, stripPrefix = '', se
     else res.end()
   })
   req.once('aborted', () => forwarded.destroy())
+  req.once('error', () => forwarded.destroy())
+  res.once('close', () => forwarded.destroy())
   if (body !== null) forwarded.end(body)
   else req.pipe(forwarded)
 }
@@ -1814,36 +2140,60 @@ function pipeTranslatedSse(upstream, res) {
   headersOut['content-type'] = headersOut['content-type'] || 'text/event-stream; charset=utf-8'
   headersOut['cache-control'] = 'no-cache, no-transform'
   headersOut['x-accel-buffering'] = 'no'
-  res.writeHead(upstream.statusCode ?? 200, headersOut)
-  if (typeof res.flushHeaders === 'function') res.flushHeaders()
+  let closed = false
+  const abort = () => {
+    closed = true
+    try { upstream.destroy() } catch {}
+  }
+  res.once('close', abort)
+  res.once('error', abort)
+  upstream.once('error', () => {
+    if (!closed && !res.writableEnded) {
+      try { res.end() } catch {}
+    }
+  })
+  try {
+    res.writeHead(upstream.statusCode ?? 200, headersOut)
+    if (typeof res.flushHeaders === 'function') res.flushHeaders()
+  } catch {
+    abort()
+    return
+  }
   let pending = ''
   const writeFrame = (frame) => {
-    if (!frame.trim()) return
+    if (closed || res.writableEnded || !frame.trim()) return
     const out = sseFrameToEvents(frame)
     if (out.length === 0) return
     const payload = out.join('\n\n') + '\n\n'
-    if (!res.write(payload)) {
-      upstream.pause()
-      res.once('drain', () => upstream.resume())
+    try {
+      if (!res.write(payload)) {
+        upstream.pause()
+        res.once('drain', () => { if (!closed) upstream.resume() })
+      }
+    } catch {
+      abort()
     }
   }
   upstream.setEncoding('utf8')
   upstream.on('data', (chunk) => {
+    if (closed) return
     pending += chunk
     let idx
     while ((idx = pending.search(/\r?\n\r?\n/)) >= 0) {
+      if (closed) return
       const match = /\r?\n\r?\n/.exec(pending.slice(idx))
       const frame = pending.slice(0, idx)
       pending = pending.slice(idx + match[0].length)
       writeFrame(frame)
     }
   })
-  upstream.on('end', () => {
+  upstream.once('end', () => {
+    if (closed) return
     if (pending.trim()) writeFrame(pending)
-    if (!res.writableEnded) res.end()
+    if (!res.writableEnded) {
+      try { res.end() } catch {}
+    }
   })
-  upstream.on('error', () => { if (!res.writableEnded) res.end() })
-  res.on('close', () => { try { upstream.destroy() } catch {} })
 }
 
 // The fork engine generates a random server password when none is supplied
@@ -2166,8 +2516,94 @@ function translatePromptBody(buffer) {
   return Buffer.from(JSON.stringify(translated), 'utf8')
 }
 
+function resolveProxyTarget(reqUrl, upstreamUrl) {
+  if (typeof reqUrl !== 'string' || !reqUrl.startsWith('/') || reqUrl.startsWith('//')) {
+    throw new Error('Rejected malformed or cross-origin request target')
+  }
+  const base = new URL(upstreamUrl)
+  const target = new URL(reqUrl, upstreamUrl)
+  if (target.origin !== base.origin) {
+    throw new Error('Rejected cross-origin request target')
+  }
+  return target
+}
+
+function writeResponseHeaders(res, status, headers) {
+  try {
+    res.writeHead(status, headers)
+    return true
+  } catch {
+    return false
+  }
+}
+
+function pipeResponse(source, dest) {
+  let closed = false
+  const endDest = () => {
+    if (closed) return
+    closed = true
+    try { if (!dest.writableEnded) dest.end() } catch {}
+  }
+  const abort = () => {
+    if (closed) return
+    closed = true
+    try { source.destroy() } catch {}
+    try { if (!dest.writableEnded) dest.destroy() } catch {}
+  }
+  source.once('error', abort)
+  dest.once('error', abort)
+  dest.once('close', () => {
+    if (!dest.writableEnded) {
+      closed = true
+      try { source.destroy() } catch {}
+    }
+  })
+  source.once('end', endDest)
+  source.pipe(dest)
+  return () => source.destroy()
+}
+
+function readBodyBuffer(req, limit, onDone, onTooLarge) {
+  const chunks = []
+  let size = 0
+  let done = false
+  const finish = (cb) => {
+    if (done) return
+    done = true
+    cleanup()
+    cb()
+  }
+  const onData = (chunk) => {
+    size += chunk.length
+    if (size > limit) {
+      finish(() => onTooLarge())
+      return
+    }
+    chunks.push(chunk)
+  }
+  const onEnd = () => finish(() => onDone(chunks.length ? Buffer.concat(chunks) : null))
+  const onError = () => finish(() => onTooLarge())
+  const onAborted = () => finish(() => onTooLarge())
+  const cleanup = () => {
+    req.off('data', onData)
+    req.off('end', onEnd)
+    req.off('error', onError)
+    req.off('aborted', onAborted)
+  }
+  req.on('data', onData)
+  req.on('end', onEnd)
+  req.on('error', onError)
+  req.on('aborted', onAborted)
+}
+
 function proxyToEngine(req, res, upstreamUrl, body, authHeader) {
-  const target = new URL(req.url, upstreamUrl)
+  let target
+  try {
+    target = resolveProxyTarget(req.url, upstreamUrl)
+  } catch (err) {
+    sendJson(res, 400, { error: err.message })
+    return
+  }
   const headers = { ...req.headers }
   delete headers.host
   delete headers.connection
@@ -2188,6 +2624,12 @@ function proxyToEngine(req, res, upstreamUrl, body, authHeader) {
       headers,
     },
     (upstream) => {
+      upstream.once('error', (err) => {
+        if (!res.headersSent) sendJson(res, 502, { error: `Engine response failed: ${err.message}` })
+        else {
+          try { res.destroy() } catch {}
+        }
+      })
       const sseTarget =
         req.method === 'GET' &&
         /^\/(?:api|global)(?:\/session\/[^/]+)?\/event$/.test(target.pathname) &&
@@ -2200,26 +2642,54 @@ function proxyToEngine(req, res, upstreamUrl, body, authHeader) {
       if (promptTarget && upstream.statusCode === 400) {
         const chunks = []
         let size = 0
+        let tooLarge = false
         upstream.on('data', (chunk) => {
           size += chunk.length
-          if (size <= MAX_COMPAT_BYTES) chunks.push(chunk)
+          if (size > MAX_PROMPT_ERROR_BYTES) {
+            tooLarge = true
+            return
+          }
+          chunks.push(chunk)
         })
-        upstream.on('end', () => {
+        upstream.once('end', () => {
+          if (tooLarge) {
+            if (!res.headersSent) sendJson(res, 502, { error: 'Engine error response too large to translate' })
+            else {
+              try { res.destroy() } catch {}
+            }
+            return
+          }
           const raw = Buffer.concat(chunks)
+          let decoded = raw
+          const encoding = upstream.headers['content-encoding']
+          if (encoding) {
+            try {
+              const result = decodeCompressedBody(raw, encoding)
+              if (result !== null) decoded = result
+            } catch {}
+          }
           let parsed = null
           try {
-            parsed = JSON.parse(raw.toString('utf8'))
+            parsed = JSON.parse(decoded.toString('utf8'))
           } catch {}
           const message = String(parsed?.message ?? '')
           const translated = /missing key/i.test(message) && /prompt/i.test(message) ? translatePromptBody(body) : null
           if (!translated) {
-            res.writeHead(upstream.statusCode, upstream.headers)
+            if (!writeResponseHeaders(res, upstream.statusCode, upstream.headers)) return
             res.end(raw)
             return
           }
           const retryHeaders = { ...headers, 'content-length': String(translated.length) }
           delete retryHeaders['transfer-encoding']
-          const retry = http.request(
+          let retry
+          let retryFinished = false
+          const destroyRetry = () => {
+            if (retry && !retryFinished) {
+              try { retry.destroy() } catch {}
+            }
+          }
+          res.once('close', destroyRetry)
+          retry = http.request(
             {
               hostname: target.hostname,
               port: target.port,
@@ -2228,16 +2698,30 @@ function proxyToEngine(req, res, upstreamUrl, body, authHeader) {
               headers: retryHeaders,
             },
             (second) => {
-              res.writeHead(second.statusCode ?? 502, second.headers)
-              second.pipe(res)
+              second.once('error', () => {
+                if (!res.headersSent) sendJson(res, 502, { error: 'Engine retry response failed' })
+                else {
+                  try { res.destroy() } catch {}
+                }
+              })
+              res.once('close', () => {
+                retryFinished = true
+                try { second.destroy() } catch {}
+              })
+              if (!writeResponseHeaders(res, second.statusCode ?? 502, second.headers)) {
+                try { second.destroy() } catch {}
+                return
+              }
+              pipeResponse(second, res)
             },
           )
           retry.once('error', (err) => {
+            retryFinished = true
             if (!res.headersSent) sendJson(res, 502, { error: `Engine unreachable: ${err.message}` })
             else res.end()
           })
-          retry.write(translated)
-          retry.end()
+          retry.once('close', () => { retryFinished = true })
+          retry.end(translated)
         })
         return
       }
@@ -2247,11 +2731,23 @@ function proxyToEngine(req, res, upstreamUrl, body, authHeader) {
       if (skillTarget && upstream.statusCode === 200 && !isHtmlResponse(upstream)) {
         const chunks = []
         let size = 0
+        let tooLarge = false
         upstream.on('data', (chunk) => {
           size += chunk.length
-          if (size <= MAX_SKILL_RESPONSE_BYTES) chunks.push(chunk)
+          if (size > MAX_SKILL_RESPONSE_BYTES) {
+            tooLarge = true
+            return
+          }
+          chunks.push(chunk)
         })
-        upstream.on('end', () => {
+        upstream.once('end', () => {
+          if (tooLarge) {
+            if (!res.headersSent) sendJson(res, 502, { error: 'Skill response too large to normalize' })
+            else {
+              try { res.destroy() } catch {}
+            }
+            return
+          }
           const raw = Buffer.concat(chunks)
           let decoded = raw
           let decodedOk = true
@@ -2266,7 +2762,7 @@ function proxyToEngine(req, res, upstreamUrl, body, authHeader) {
             }
           }
           if (!decodedOk) {
-            res.writeHead(upstream.statusCode, upstream.headers)
+            if (!writeResponseHeaders(res, upstream.statusCode, upstream.headers)) return
             res.end(raw)
             return
           }
@@ -2280,7 +2776,7 @@ function proxyToEngine(req, res, upstreamUrl, body, authHeader) {
           delete headersOut['transfer-encoding']
           delete headersOut['content-length']
           headersOut['content-length'] = String(payload.length)
-          res.writeHead(upstream.statusCode, headersOut)
+          if (!writeResponseHeaders(res, upstream.statusCode, headersOut)) return
           res.end(payload)
         })
         return
@@ -2299,14 +2795,25 @@ function proxyToEngine(req, res, upstreamUrl, body, authHeader) {
           })
         return
       }
-      res.writeHead(upstream.statusCode ?? 502, upstream.headers)
-      upstream.pipe(res)
+      if (!writeResponseHeaders(res, upstream.statusCode ?? 502, upstream.headers)) {
+        try { upstream.destroy() } catch {}
+        return
+      }
+      pipeResponse(upstream, res)
     },
   )
   forwarded.once('error', (err) => {
     if (!res.headersSent) sendJson(res, 502, { error: `Engine unreachable: ${err.message}` })
-    else res.end()
+    else {
+      try { res.end() } catch {}
+    }
   })
+  res.once('close', () => {
+    if (!res.writableEnded) {
+      try { forwarded.destroy() } catch {}
+    }
+  })
+  req.once('aborted', () => { try { forwarded.destroy() } catch {} })
   if (body && body.length) forwarded.write(body)
   forwarded.end()
 }
@@ -2340,8 +2847,14 @@ function startEngine(opts, egressProxyUrl = null) {
     env.http_proxy = egressProxyUrl
     env.https_proxy = egressProxyUrl
     env.all_proxy = egressProxyUrl
-    env.NO_PROXY = env.NO_PROXY || '127.0.0.1,localhost,::1'
-    env.no_proxy = env.no_proxy || '127.0.0.1,localhost,::1'
+    const loopback = ['127.0.0.1', 'localhost', '::1']
+    const mergeNoProxy = (existing) => {
+      const entries = String(existing ?? '').split(',').map((v) => v.trim()).filter(Boolean)
+      for (const item of loopback) if (!entries.includes(item)) entries.push(item)
+      return entries.join(',')
+    }
+    env.NO_PROXY = mergeNoProxy(env.NO_PROXY ?? env.no_proxy)
+    env.no_proxy = mergeNoProxy(env.no_proxy ?? env.NO_PROXY)
   }
   // Windows .cmd/.bat launchers require cmd.exe; Node rejects them with EINVAL
   // when spawned directly.
@@ -2354,11 +2867,15 @@ function startEngine(opts, egressProxyUrl = null) {
     env,
   })
   let tail = ''
+  let spawnError = null
   const capture = (chunk) => { tail = (tail + chunk.toString('utf8')).slice(-8192) }
   child.stdout?.on('data', capture)
   child.stderr?.on('data', capture)
-  child.once('error', (err) => { tail += `\nspawn error: ${err.message}` })
-  return { child, tail: () => tail }
+  child.once('error', (err) => {
+    spawnError = err
+    tail += `\nspawn error: ${err.message}`
+  })
+  return { child, tail: () => tail, error: () => spawnError }
 }
 
 async function waitEngineUrl(proc, timeoutMs = 120000) {
@@ -2367,6 +2884,8 @@ async function waitEngineUrl(proc, timeoutMs = 120000) {
   let passwordDeadline = 0
   while (Date.now() < deadline) {
     const tail = proc.tail()
+    const spawnErr = proc.error?.()
+    if (spawnErr) throw new Error('Engine failed to start: ' + spawnErr.message)
     if (!url) {
       const match = /listening on (https?:\/\/[^\s"']+)/i.exec(tail)
       if (match) {
@@ -2383,6 +2902,9 @@ async function waitEngineUrl(proc, timeoutMs = 120000) {
     }
     if (proc.child.exitCode !== null && proc.child.exitCode !== 0) {
       throw new Error('Engine exited before listening: ' + proc.tail().trim().slice(-400))
+    }
+    if (proc.child.signalCode) {
+      throw new Error('Engine terminated before listening: ' + proc.tail().trim().slice(-400))
     }
     await new Promise((r) => setTimeout(r, 25))
   }
@@ -2405,14 +2927,32 @@ function isAlive(pid) {
 // and URL; a dead pid is ignored and replaced.
 async function claimBridgeLock(stateFile) {
   const lockFile = path.join(path.dirname(stateFile), BRIDGE_LOCK_ENTRY)
-  try {
-    const saved = JSON.parse(await fsp.readFile(lockFile, 'utf8'))
+  await fsp.mkdir(path.dirname(lockFile), { recursive: true })
+  for (let attempt = 0; attempt < 5; attempt += 1) {
+    try {
+      await fsp.writeFile(
+        lockFile,
+        JSON.stringify({ pid: process.pid, url: null, enginePid: null, startedAt: Date.now() }),
+        { encoding: 'utf8', flag: 'wx', mode: 0o600 },
+      )
+      return { reuse: null, lockFile }
+    } catch (err) {
+      if (err?.code !== 'EEXIST') throw err
+    }
+    let saved = null
+    try {
+      saved = JSON.parse(await fsp.readFile(lockFile, 'utf8'))
+    } catch {}
     if (saved && isAlive(saved.pid) && saved.pid !== process.pid) {
       return { reuse: saved, lockFile }
     }
-  } catch {}
-  await fsp.mkdir(path.dirname(lockFile), { recursive: true })
-  return { reuse: null, lockFile }
+    // Stale lock: remove only when the stored owner is gone. The next loop
+    // claims with O_EXCL, so two racers cannot both become owner.
+    if (!saved || saved.pid === process.pid || !isAlive(saved.pid)) {
+      try { await fsp.unlink(lockFile) } catch {}
+    }
+  }
+  throw new Error(`Unable to claim bridge lock ${lockFile}`)
 }
 
 function releaseBridgeLock(lockFile) {
@@ -2768,9 +3308,17 @@ export async function main(argv = process.argv.slice(2)) {
   }
 
   const server = http.createServer((req, res) => {
-    const parsedReqUrl = new URL(req.url, 'http://127.0.0.1')
+    res.on('error', () => {})
+    let parsedReqUrl
+    try {
+      parsedReqUrl = new URL(req.url, 'http://127.0.0.1')
+    } catch {
+      sendJson(res, 400, { error: 'Malformed request URL' })
+      return
+    }
     const pathname = parsedReqUrl.pathname
-    const route = ensureBridgeRoutes(req)
+    let route = null
+    try { route = ensureBridgeRoutes(req) } catch { route = null }
 
     if (req.method === 'OPTIONS' && (route || pathname === '/health')) {
       res.writeHead(204, {
@@ -2810,16 +3358,21 @@ export async function main(argv = process.argv.slice(2)) {
     }
 
     if (route) {
-      const chunks = []
-      let size = 0
-      req.on('data', (chunk) => {
-        size += chunk.length
-        if (size <= 1024 * 1024) chunks.push(chunk)
-      })
-      req.on('end', () => {
-        const bodyBuffer = chunks.length ? Buffer.concat(chunks) : null
-        handleEgress(req, res, route, parseBody(bodyBuffer)).catch((err) => sendJson(res, 500, { error: err.message }))
-      })
+      readBodyBuffer(
+        req,
+        MAX_EGRESS_REQUEST_BYTES,
+        (bodyBuffer) => {
+          handleEgress(req, res, route, parseBody(bodyBuffer)).catch((err) => {
+            if (!res.headersSent) sendJson(res, 500, { error: err.message })
+            else {
+              try { res.end() } catch {}
+            }
+          })
+        },
+        () => {
+          if (!res.headersSent) sendJson(res, 413, { error: 'request body too large', code: 'usage_body_limit', maxBytes: MAX_EGRESS_REQUEST_BYTES })
+        },
+      )
       return
     }
 
@@ -2871,35 +3424,35 @@ export async function main(argv = process.argv.slice(2)) {
       return
     }
 
-    const chunks = []
-    let size = 0
-    req.on('data', (chunk) => {
-      size += chunk.length
-      if (size <= 1024 * 1024) chunks.push(chunk)
-    })
-    req.on('end', () => {
-      const bodyBuffer = chunks.length ? Buffer.concat(chunks) : null
-      if (isPromptDispatch(req.method, pathname)) {
-        const ledger = rollUsageDay()
-        const info = promptUsageInfo(pathname, bodyBuffer)
-        const gate = usageStatus(config, ledger, info.session, info.tokens)
-        if (gate.blocked) {
-          recordUsage(ledger, info, 'blocked')
+    readBodyBuffer(
+      req,
+      MAX_ENGINE_REQUEST_BYTES,
+      (bodyBuffer) => {
+        if (isPromptDispatch(req.method, pathname)) {
+          const ledger = rollUsageDay()
+          const info = promptUsageInfo(pathname, bodyBuffer)
+          const gate = usageStatus(config, ledger, info.session, info.tokens)
+          if (gate.blocked) {
+            recordUsage(ledger, info, 'blocked')
+            persistUsage()
+            sendJson(res, 429, {
+              error: 'usage limit reached',
+              code: 'usage_limit',
+              limit: gate.limit,
+              session: info.session,
+              usage: usageSummary(config, ledger),
+            })
+            return
+          }
+          recordUsage(ledger, info, 'allowed')
           persistUsage()
-          sendJson(res, 429, {
-            error: 'usage limit reached',
-            code: 'usage_limit',
-            limit: gate.limit,
-            session: info.session,
-            usage: usageSummary(config, ledger),
-          })
-          return
         }
-        recordUsage(ledger, info, 'allowed')
-        persistUsage()
-      }
-      proxyToEngine(req, res, upstreamUrl, bodyBuffer, upstreamAuth)
-    })
+        proxyToEngine(req, res, upstreamUrl, bodyBuffer, upstreamAuth)
+      },
+      () => {
+        if (!res.headersSent) sendJson(res, 413, { error: 'request body too large', code: 'usage_body_limit', maxBytes: MAX_ENGINE_REQUEST_BYTES })
+      },
+    )
   })
 
   server.listen(runtime.port, runtime.host, () => {
