@@ -92,6 +92,10 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrev, LPSTR cmdLine, int show
     PROCESS_INFORMATION pi;
     ZeroMemory(&si, sizeof(si));
     si.cb = sizeof(si);
+    // Always hand Electron a normal show state: a launcher started hidden or
+    // minimized (startup entry, shortcut, script) must still open a window.
+    si.dwFlags = STARTF_USESHOWWINDOW;
+    si.wShowWindow = SW_SHOWNORMAL;
     ZeroMemory(&pi, sizeof(pi));
 
     if (!CreateProcessW(electron, args, NULL, NULL, FALSE, 0, NULL, exe, &si, &pi)) {
@@ -109,5 +113,10 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrev, LPSTR cmdLine, int show
     CloseHandle(pi.hThread);
     CloseHandle(pi.hProcess);
     free(args);
+    if (code != 0) {
+        wchar_t msg[512];
+        swprintf_s(msg, 512, L"Arcode did not finish starting (exit code %lu).\n\nLogs: %%APPDATA%%\\ai.arcode.desktop.dev\\logs", (unsigned long)code);
+        showError(msg);
+    }
     return (int)code;
 }

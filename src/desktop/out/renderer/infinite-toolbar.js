@@ -70,6 +70,128 @@
       max-width: 70vw; text-align: center;
     }
     #ui-toast.show { transform: translateX(-50%) translateY(0); opacity: 1; }
+    #ui-btn-community {
+      display: inline-flex; align-items: center; gap: 6px;
+      height: 30px; padding: 0 10px 0 6px;
+      border: 0; border-radius: 8px;
+      background: #5865F2; color: #fff;
+      font: inherit; font-size: 12px; font-weight: 600;
+      line-height: 1; white-space: nowrap;
+      transition: background .15s ease, transform .15s ease;
+    }
+    #ui-btn-community:hover { background: #4752c4; }
+    #ui-btn-community:active { transform: translateY(1px); }
+    #ui-btn-community .acd-mini {
+      display: inline-flex; align-items: center; justify-content: center;
+      width: 20px; height: 20px; border-radius: 6px;
+      background: rgba(255,255,255,.16); font-size: 9.5px; font-weight: 800; letter-spacing: .02em;
+    }
+    #acd-panel {
+      position: fixed; left: 10px; bottom: 48px;
+      width: 340px; max-width: calc(100vw - 20px);
+      max-height: calc(100vh - 64px); overflow-y: auto;
+      z-index: 1000002; display: none; box-sizing: border-box;
+      padding: 12px; border-radius: 14px;
+      background: #12111c; color: #e9e7f6;
+      border: 1px solid rgba(255,255,255,.11);
+      box-shadow: 0 22px 60px rgba(0,0,0,.5), 0 0 0 1px rgba(0,0,0,.3);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+      font-size: 12px; line-height: 1.35; text-align: left;
+      user-select: none;
+    }
+    #acd-panel.open { display: block; animation: acd-pop .16s cubic-bezier(.16,1,.3,1); }
+    @keyframes acd-pop { from { opacity: 0; transform: translateY(6px) scale(.985); } to { opacity: 1; transform: translateY(0) scale(1); } }
+    #acd-panel *, #acd-panel *::before, #acd-panel *::after { box-sizing: border-box; }
+    #acd-panel button:focus-visible { outline: 2px solid #a5b4fc; outline-offset: 2px; }
+    #acd-panel .acd-hero {
+      border-radius: 10px; padding: 11px;
+      background:
+        radial-gradient(150px 90px at 88% 0%, rgba(255,255,255,.16), transparent 70%),
+        linear-gradient(135deg, #5865F2 0%, #4752c4 55%, #2c2f68 100%);
+    }
+    .acd-hero-top { display: flex; align-items: center; gap: 10px; }
+    .acd-server-badge {
+      flex: 0 0 40px; width: 40px; height: 40px; border-radius: 11px;
+      display: flex; align-items: center; justify-content: center;
+      background: #fff; color: #4752c4; font-size: 13px; font-weight: 800; letter-spacing: .02em;
+      box-shadow: 0 4px 12px rgba(0,0,0,.22);
+    }
+    .acd-hero-copy { min-width: 0; flex: 1 1 auto; display: flex; flex-direction: column; gap: 2px; }
+    .acd-hero-copy strong { font-size: 13.5px; font-weight: 700; color: #fff; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .acd-hero-copy span { font-size: 11px; color: rgba(255,255,255,.82); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .acd-close {
+      flex: 0 0 auto; width: 24px; height: 24px; border-radius: 7px;
+      border: 0; background: rgba(0,0,0,.22); color: #fff;
+      font-size: 16px; line-height: 1; cursor: pointer;
+    }
+    .acd-close:hover { background: rgba(0,0,0,.36); }
+    .acd-hero-actions { display: flex; gap: 7px; margin-top: 10px; }
+    .acd-join {
+      flex: 1 1 auto; display: inline-flex; align-items: center; justify-content: center; gap: 7px;
+      height: 32px; padding: 0 12px; border-radius: 8px; border: 0;
+      background: #fff; color: #313338; font-size: 12px; font-weight: 700; cursor: pointer;
+    }
+    .acd-join:hover { background: #eef0ff; }
+    .acd-join-mark {
+      display: inline-flex; align-items: center; justify-content: center;
+      width: 17px; height: 17px; border-radius: 5px; background: #5865F2; color: #fff;
+      font-size: 9px; font-weight: 800;
+    }
+    .acd-ghost {
+      flex: 0 0 auto; height: 32px; padding: 0 10px; border-radius: 8px;
+      border: 1px solid rgba(255,255,255,.28); background: rgba(255,255,255,.1);
+      color: #fff; font-size: 11.5px; font-weight: 600; cursor: pointer;
+    }
+    .acd-ghost:hover { background: rgba(255,255,255,.2); }
+    .acd-section-label {
+      margin: 12px 2px 6px; font-size: 10px; font-weight: 700;
+      letter-spacing: .08em; text-transform: uppercase; color: #8f8cab;
+    }
+    .acd-profile {
+      display: flex; align-items: center; gap: 10px;
+      padding: 9px 10px; border-radius: 10px;
+      background: rgba(255,255,255,.045); border: 1px solid rgba(255,255,255,.07);
+    }
+    .acd-avatar-wrap {
+      position: relative; flex: 0 0 42px; width: 42px; height: 42px; border-radius: 50%;
+      overflow: hidden; background: linear-gradient(135deg,#5865F2,#a78bfa);
+      display: flex; align-items: center; justify-content: center;
+    }
+    .acd-avatar { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; display: none; }
+    .acd-avatar-wrap.has-img .acd-avatar { display: block; }
+    .acd-avatar-fallback { color: #fff; font-size: 13px; font-weight: 800; letter-spacing: .02em; }
+    .acd-avatar-wrap.has-img .acd-avatar-fallback { display: none; }
+    .acd-profile-copy { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+    .acd-profile-copy strong { font-size: 12.5px; font-weight: 700; color: #f3f1ff; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .acd-profile-copy span { font-size: 11px; color: #9b98b8; }
+    .acd-friend {
+      flex: 0 0 auto; height: 28px; padding: 0 10px; border-radius: 8px; border: 0;
+      background: #3ba55d; color: #fff; font-size: 11.5px; font-weight: 700; cursor: pointer;
+    }
+    .acd-friend:hover { background: #2f8a4d; }
+    .acd-links { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+    .acd-link {
+      display: flex; align-items: center; gap: 8px; min-width: 0;
+      padding: 8px 9px; border-radius: 9px; text-decoration: none;
+      background: rgba(255,255,255,.045); border: 1px solid rgba(255,255,255,.07);
+      color: #e9e7f6; transition: background .15s ease, border-color .15s ease;
+    }
+    .acd-link:hover { background: rgba(255,255,255,.09); border-color: rgba(160,150,255,.35); }
+    .acd-chip {
+      flex: 0 0 24px; width: 24px; height: 24px; border-radius: 7px;
+      display: inline-flex; align-items: center; justify-content: center;
+      font-size: 9px; font-weight: 800; letter-spacing: .01em; color: #fff;
+    }
+    .acd-chip-yt { background: #ff0033; }
+    .acd-chip-x { background: #111; border: 1px solid rgba(255,255,255,.25); }
+    .acd-chip-tg { background: #26a5e4; }
+    .acd-chip-gh { background: #3d444d; }
+    .acd-link-text { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+    .acd-link-text b { font-size: 11.5px; font-weight: 600; color: #f1effc; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .acd-link-text small { font-size: 9.5px; color: #908dab; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .acd-arrow { flex: 0 0 auto; font-size: 11px; color: #77748f; }
+    .acd-foot { margin-top: 10px; text-align: center; font-size: 10px; color: #77748f; }
+    @media (prefers-reduced-motion: reduce) { #acd-panel.open { animation: none; } }
   `;
   document.head.appendChild(style);
 
@@ -102,12 +224,16 @@
         <span class="oc-autojb-switch" aria-hidden="true"><span class="oc-autojb-thumb"></span></span>
       </button>
     </div>
+    <button type="button" id="ui-btn-community" aria-haspopup="dialog" aria-expanded="false" title="Community — Discord server and developer links">
+      <span class="acd-mini" aria-hidden="true">DC</span><span>Community</span>
+    </button>
   `;
   document.body.appendChild(bar);
 
   const resetBtn = document.getElementById("ui-btn-reset");
   const resetLabel = document.getElementById("ui-reset-label");
   const autoBtn = document.getElementById("ui-chk-auto");
+  const communityBtn = document.getElementById("ui-btn-community");
 
   function render() {
     resetBtn.disabled = busy;
@@ -320,6 +446,170 @@
     if (hasIPC && window.electron.setAuto) window.electron.setAuto(autoRotate).catch(() => {});
     render();
     showToast(`Auto-rotate ${autoRotate ? "enabled" : "disabled"}`, 2500);
+  });
+
+  // ---- Community panel: Discord server, developer profile, links --------
+  const COMMUNITY = {
+    invite: "https://discord.gg/Rk66PWavc",
+    inviteCode: "Rk66PWavc",
+    serverName: "Arcode Community",
+    devName: "Mayank Bhaskar",
+    devHandle: "godxmaya",
+    avatar: "https://github.com/e2sy.png?size=160",
+    links: [
+      { key: "yt", label: "YouTube", sub: "@mayankforge", url: "https://www.youtube.com/@mayankforge" },
+      { key: "x", label: "X / Twitter", sub: "@mayankbhaskarr", url: "https://x.com/mayankbhaskarr" },
+      { key: "tg", label: "Telegram", sub: "@ExploitArc", url: "https://t.me/ExploitArc" },
+      { key: "gh", label: "GitHub", sub: "e2sy/arcode-opensource", url: "https://github.com/e2sy/arcode-opensource" },
+    ],
+  };
+
+  function openExternal(url) {
+    try {
+      const a = document.createElement("a");
+      a.href = url;
+      a.target = "_blank";
+      a.rel = "noreferrer";
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+    } catch {}
+  }
+
+  async function copyText(text) {
+    try {
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        await navigator.clipboard.writeText(text);
+        return true;
+      }
+    } catch {}
+    try {
+      const ta = document.createElement("textarea");
+      ta.value = text;
+      ta.setAttribute("readonly", "");
+      ta.style.cssText = "position:fixed;left:-9999px;top:0;opacity:0";
+      document.body.appendChild(ta);
+      ta.select();
+      const ok = document.execCommand("copy");
+      ta.remove();
+      return ok;
+    } catch { return false; }
+  }
+
+  const linkChips = { yt: "YT", x: "X", tg: "TG", gh: "GH" };
+  const linksHtml = COMMUNITY.links.map((l) =>
+    '<a class="acd-link" data-acd-link="' + l.key + '" href="' + l.url + '" target="_blank" rel="noreferrer">' +
+      '<span class="acd-chip acd-chip-' + l.key + '" aria-hidden="true">' + linkChips[l.key] + '</span>' +
+      '<span class="acd-link-text"><b>' + l.label + '</b><small>' + l.sub + '</small></span>' +
+      '<span class="acd-arrow" aria-hidden="true">\u2197</span>' +
+    '</a>'
+  ).join("");
+
+  const panel = document.createElement("section");
+  panel.id = "acd-panel";
+  panel.setAttribute("role", "dialog");
+  panel.setAttribute("aria-label", "Arcode community");
+  panel.innerHTML =
+    '<div class="acd-hero">' +
+      '<div class="acd-hero-top">' +
+        '<div class="acd-server-badge" id="acd-server-badge" aria-hidden="true">AC</div>' +
+        '<div class="acd-hero-copy">' +
+          '<strong id="acd-server-name">' + COMMUNITY.serverName + '</strong>' +
+          '<span id="acd-counts">Join for builds, updates and support</span>' +
+        '</div>' +
+        '<button type="button" class="acd-close" id="acd-close" aria-label="Close community panel">\u00d7</button>' +
+      '</div>' +
+      '<div class="acd-hero-actions">' +
+        '<button type="button" class="acd-join" id="acd-join"><span class="acd-join-mark" aria-hidden="true">D</span>Join Discord server</button>' +
+        '<button type="button" class="acd-ghost" id="acd-open-discord" title="Open Discord in the browser">Open Discord</button>' +
+      '</div>' +
+    '</div>' +
+    '<div class="acd-section-label">Developer</div>' +
+    '<div class="acd-profile">' +
+      '<div class="acd-avatar-wrap" id="acd-avatar-wrap">' +
+        '<img class="acd-avatar" id="acd-avatar" alt="" src="' + COMMUNITY.avatar + '" referrerpolicy="no-referrer" />' +
+        '<span class="acd-avatar-fallback" aria-hidden="true">MB</span>' +
+      '</div>' +
+      '<div class="acd-profile-copy"><strong>' + COMMUNITY.devName + '</strong><span>@' + COMMUNITY.devHandle + '</span></div>' +
+      '<button type="button" class="acd-friend" id="acd-add-friend" title="Copy my Discord username">Add Friend</button>' +
+    '</div>' +
+    '<div class="acd-section-label">Links</div>' +
+    '<div class="acd-links">' + linksHtml + '</div>' +
+    '<div class="acd-foot">Arcode Open Source \u00b7 MIT \u00b7 no license key, no trial</div>';
+  document.body.appendChild(panel);
+
+  const countsEl = document.getElementById("acd-counts");
+  const avatarEl = document.getElementById("acd-avatar");
+  const avatarWrap = document.getElementById("acd-avatar-wrap");
+  avatarEl.addEventListener("load", () => { if (avatarEl.naturalWidth > 0) avatarWrap.classList.add("has-img"); });
+  avatarEl.addEventListener("error", () => { avatarWrap.classList.remove("has-img"); });
+  if (avatarEl.complete && avatarEl.naturalWidth > 0) avatarWrap.classList.add("has-img");
+
+  let panelOpen = false;
+  let guildLoaded = false;
+
+  function setPanel(open) {
+    panelOpen = !!open;
+    panel.classList.toggle("open", panelOpen);
+    communityBtn.setAttribute("aria-expanded", panelOpen ? "true" : "false");
+    if (panelOpen) {
+      if (!guildLoaded) loadGuildInfo();
+      const joinBtn = document.getElementById("acd-join");
+      if (joinBtn) joinBtn.focus();
+    }
+  }
+
+  async function loadGuildInfo() {
+    guildLoaded = true;
+    try {
+      const url = "https://discord.com/api/v10/invites/" + encodeURIComponent(COMMUNITY.inviteCode) + "?with_counts=true";
+      const res = await fetch(url, { cache: "no-store" });
+      if (!res.ok) return;
+      const data = await res.json();
+      if (!data || !data.guild) return;
+      const name = String(data.guild.name || "").trim();
+      if (name) {
+        document.getElementById("acd-server-name").textContent = name;
+        document.getElementById("acd-server-badge").textContent =
+          name.split(/\s+/).map((w) => w[0]).join("").slice(0, 2).toUpperCase();
+      }
+      const members = Number(data.approximate_member_count);
+      const online = Number(data.approximate_presence_count);
+      if (Number.isFinite(members) && members > 0) {
+        countsEl.textContent = members.toLocaleString() + " members" +
+          (Number.isFinite(online) && online > 0 ? " \u00b7 " + online.toLocaleString() + " online" : "");
+      }
+    } catch {}
+  }
+
+  communityBtn.addEventListener("click", () => setPanel(!panelOpen));
+  document.getElementById("acd-close").addEventListener("click", () => setPanel(false));
+  document.getElementById("acd-join").addEventListener("click", () => {
+    openExternal(COMMUNITY.invite);
+    showToast("Opening Discord invite\u2026", 2500);
+  });
+  document.getElementById("acd-open-discord").addEventListener("click", () => {
+    openExternal("https://discord.com/channels/@me");
+  });
+  document.getElementById("acd-add-friend").addEventListener("click", async () => {
+    const ok = await copyText(COMMUNITY.devHandle);
+    showToast(ok
+      ? 'Copied "' + COMMUNITY.devHandle + '" \u2014 paste it in Discord to add me'
+      : "Discord username: " + COMMUNITY.devHandle, 3500);
+  });
+  panel.addEventListener("click", (e) => {
+    const a = e.target && e.target.closest ? e.target.closest("a[data-acd-link]") : null;
+    if (!a) return;
+    e.preventDefault();
+    openExternal(a.href);
+  });
+  document.addEventListener("mousedown", (e) => {
+    if (!panelOpen) return;
+    if (panel.contains(e.target) || communityBtn.contains(e.target)) return;
+    setPanel(false);
+  });
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && panelOpen) setPanel(false);
   });
 
   render();

@@ -57,6 +57,20 @@ Arcode now ships the same hands-free reset stack as the Open Ghost build:
 - Auto-continue: affected chats are queued, reloaded after the app restarts, and continued automatically.
 - Bottom-left Reset limit / Auto-rotate toolbar, IPv6 egress lane, service.json mirror, firewall guard and autostart.
 
+### Community
+
+The **Community** button in the bottom-left toolbar opens the in-app panel with
+the Discord server invite, developer profile and links:
+
+- Discord: [discord.gg/Rk66PWavc](https://discord.gg/Rk66PWavc)
+- X / Twitter: [@mayankbhaskarr](https://x.com/mayankbhaskarr)
+- YouTube: [@mayankforge](https://www.youtube.com/@mayankforge)
+- Telegram: [@ExploitArc](https://t.me/ExploitArc)
+- GitHub: [e2sy/arcode-opensource](https://github.com/e2sy/arcode-opensource)
+
+"Join Discord server" opens the invite, "Open Discord" opens Discord, and
+"Add Friend" copies the developer's Discord handle.
+
 ---
 
 ## Demo
