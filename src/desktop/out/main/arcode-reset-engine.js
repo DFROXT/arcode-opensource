@@ -555,13 +555,16 @@ function _arcOutput(bin, args, timeout = 10000) {
 function _arcEnsureWireGuard(bin) {
   const lane = _arcWarpLaneInfo(bin, true);
   if (lane.proxy && lane.port > 0) return true;
-  _arcRun(bin, "mode warp", 10000);
   const active = (s) => /WARP tunnel protocol:\s*WireGuard/i.test(String(s || ""));
   if (active(_arcOutput(bin, "settings"))) return true;
-  _arcRun(bin, "disconnect", 10000);
+  // Only touch the protocol while disconnected so a live tunnel is never
+  // dropped, and never rewrite the user's operating mode (tunnel/proxy).
+  const wasUp = /Connected/i.test(_arcOutput(bin, "status", 8000)) && !/Disconnected/i.test(_arcOutput(bin, "status", 8000));
+  if (wasUp) _arcRun(bin, "disconnect", 10000);
   if (!_arcRun(bin, "tunnel protocol set WireGuard", 10000)) {
     _arcRun(bin, "tunnel protocol set wireguard", 10000);
   }
+  if (wasUp) _arcRun(bin, "connect", 15000);
   return active(_arcOutput(bin, "settings"));
 }
 function _arcSleep(ms) {
@@ -719,11 +722,12 @@ async function _arcRotateWarpInner() {
     // Only traffic that actually leaves through WARP (warp=on) counts. While
     // WARP is reconnecting, the trace can briefly show the ISP address; that
     // must never be mistaken for a new identity.
-    if (!baseline.ip || baseline.warp !== "on") {
+    const warpOn = (t) => !!t && /^(on|plus)$/i.test(String(t.warp || ""));
+    if (!baseline.ip || !warpOn(baseline)) {
       for (let i = 0; i < 10; i++) {
         await _arcSleep(1400);
         const t = await _arcEgressTrace(5000);
-        if (t.ip && t.warp === "on") { baseline = t; break; }
+        if (t.ip && warpOn(t)) { baseline = t; break; }
       }
     }
     const oldIp = baseline.ip || "";
@@ -732,11 +736,10 @@ async function _arcRotateWarpInner() {
     if (oldKey) avoid.add(oldKey);
 
     const accept = (t) => {
-      if (!t || !t.ip || t.warp !== "on") return false;
+      if (!t || !t.ip || !warpOn(t)) return false;
       const key = _arcKey(t.ip);
       if (!key) return false;
       if (oldKey && key === oldKey) return false;
-      if (avoid.has(key)) return false;
       if (oldIp && t.ip === oldIp) return false;
       return true;
     };
@@ -749,10 +752,33 @@ async function _arcRotateWarpInner() {
       _arcWriteState(state);
       return { ok: true, oldIp, newIp: t.ip, hops: state.hops };
     };
+    const pollNewExit = async (rounds) => {
+      for (let i = 0; i < rounds; i++) {
+        await _arcSleep(1200);
+        const t = await _arcEgressTrace(5000);
+        if (accept(t)) return t;
+      }
+      return null;
+    };
 
-    // Primary hop: renew the WARP registration so Cloudflare assigns a fresh
-    // device identity and exit address. Key rotation alone often keeps the
-    // same identity, so it is tried after the registration path.
+    // Primary hop: rotate tunnel keys on the current registration. This is
+    // the fast path on current warp-cli builds — the tunnel reconnects with a
+    // fresh IPv6 /64, and the trace changes within a few seconds.
+    for (let attempt = 0; attempt < 3; attempt++) {
+      _arcEnsureWireGuard(bin);
+      _arcRun(bin, "tunnel rotate-keys", 15000);
+      _arcRun(bin, "connect", 15000);
+      const hit = await pollNewExit(14);
+      if (hit) return success(hit);
+      // Reconnect between attempts in case the tunnel stayed on the old edge.
+      _arcRun(bin, "disconnect", 10000);
+      await _arcSleep(700);
+      _arcRun(bin, "connect", 15000);
+    }
+
+    // Second path: renew the WARP registration so Cloudflare assigns a fresh
+    // device identity and exit address. This is slower and needs a full
+    // reconnect, so it runs only when key rotation did not move the exit.
     for (let attempt = 0; attempt < 2; attempt++) {
       _arcRun(bin, "disconnect", 10000);
       _arcRun(bin, "registration delete", 15000);
@@ -762,25 +788,8 @@ async function _arcRotateWarpInner() {
       if (!created) { await _arcSleep(1200); continue; }
       _arcEnsureWireGuard(bin);
       _arcRun(bin, "connect", 15000);
-      for (let i = 0; i < 12; i++) {
-        await _arcSleep(1300);
-        const t = await _arcEgressTrace(5000);
-        if (accept(t)) return success(t);
-      }
-    }
-
-    // Second path: rotate tunnel keys on the current registration, keeping
-    // the tunnel connected between attempts.
-    _arcEnsureWireGuard(bin);
-    _arcRun(bin, "connect", 15000);
-    for (let attempt = 0; attempt < 2; attempt++) {
-      _arcRun(bin, "tunnel rotate-keys", 15000);
-      _arcRun(bin, "connect", 15000);
-      for (let i = 0; i < 10; i++) {
-        await _arcSleep(1300);
-        const t = await _arcEgressTrace(5000);
-        if (accept(t)) return success(t);
-      }
+      const hit = await pollNewExit(14);
+      if (hit) return success(hit);
     }
 
     // A failed rotation must leave WARP connected rather than stranding the

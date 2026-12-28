@@ -10,10 +10,21 @@ CLI build's route prefix. Config and state live in `arcode-egress.json` beside
 
 ## Reset engine and auto-continue
 
-WARP identity rotation is owned by the Electron main-process reset engine
-(`src/desktop/out/main/arcode-reset-engine.js`), matching the Open Ghost build.
-The egress bridge is read-only for WARP: it reports status and refuses
-rotations or mode/protocol/registration changes with an ownership message.
+WARP identity rotation runs in both owners through the same `warp-cli`
+sequence: `tunnel rotate-keys` (WireGuard key rotation) first, then
+`registration delete` / `registration new` as fallback. Success requires a new
+Cloudflare trace identity (`warp=on` or `warp=plus`, IPv6 compared on the /64)
+and the bridge records it in `state.lastRotation`.
+
+- `packaging/egress-bridge.mjs` answers `POST /egress/rotate` with
+  `{"method":"cloudflare-warp"}` (or `auto`), ensures WARP is connected
+  (toggling protocol while disconnected, never forcing proxy mode), rotates
+  the identity, and verifies the new exit.
+- `src/desktop/out/main/arcode-reset-engine.js` runs the same rotation for the
+  toolbar `opencode:infinite-rotate` / `opencode:reset-limit` IPC paths and
+  automatic log-triggered resets.
+- `/egress/warp` stays read-only for mutating actions (connect/disconnect/fix/
+  install/update) and reports the engine ownership message; status reads work.
 
 The engine runs on startup and watches the engine log for
 `FreeUsageLimitError`, `provider.free-limit`, `go-upsell` and other quota
@@ -39,7 +50,7 @@ sockets to WARP interface address.
 
 | Method | Mechanism | Notes |
 | --- | --- | --- |
-| `cloudflare-warp` | Official Cloudflare WARP client | Owned by `arcode-reset-engine.js`: full-tunnel identity hop, `warp=on` verification, restore-on-failure. Bridge routes are read-only. |
+| `cloudflare-warp` | Official Cloudflare WARP client | Bridge `rotateWarp()` and reset engine both rotate via `tunnel rotate-keys` and `registration new` fallback, verify `warp=on` + new IPv6 /64, and record `state.lastRotation`; tunnel mode works without proxy port 40000. |
 | `wireguard` | Bundled `wireproxy.exe` against user WireGuard profiles | Add configs in Shield -> Advanced -> WireGuard profiles |
 | `tor` | Bundled `tor.exe` with `SIGNAL NEWNYM` | SOCKS on `127.0.0.1:9150`, control on `9151` || `proxy-pool` | HTTP/SOCKS5 proxy list or harvested nodes | `autoHarvest` and `harvestSources` supported |
 | `cloudflare-worker` | User-supplied Worker URLs | Each Worker fetches `/cdn-cgi/trace` from its own egress |

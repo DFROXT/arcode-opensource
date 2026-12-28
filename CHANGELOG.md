@@ -104,10 +104,16 @@ application's own version scheme (see `app/VERSION`).
   binds `rotateWarp`, `cleanLimits`, `setAuto`, `restartApp` and
   `arcodeBackend` to the engine. Manual and automatic paths run the same
   reset routine, with cooldown and retry on a failed hop.
-- **WARP ownership.** `packaging/egress-bridge.mjs` is read-only for WARP:
-  `/egress/rotate` and mutating `/egress/warp` actions are refused with the
-  engine ownership message, while status reads and `state.lastRotation`
-  feedback keep working.
+- **WARP rotation through the bridge.** `packaging/egress-bridge.mjs` now
+  rotates the Cloudflare WARP identity itself: `POST /_arcodeapp/egress/rotate`
+  with `cloudflare-warp` (or `auto`) runs `tunnel rotate-keys`, falls back to
+  `registration delete` + `registration new`, and only reports success when
+  the trace shows `warp=on|plus` with a new IPv6 /64. WARP counts as connected
+  in tunnel mode without proxy port 40000. `state.lastRotation` is recorded on
+  success and failure, per-method errors are returned in `errors`, and the
+  renderer pill reads `warpConnected` alone (no proxy-open requirement). The
+  reset engine keeps the same rotation for the toolbar IPC path, and
+  `/egress/warp` mutations stay engine-owned.
 - **Reset Limit feedback (`state.lastRotation`).** The renderer polls
   `/_arcodeapp/egress` every 4.5s and plays the "Usage Limit Reset" toast (and
   opens the WARP prompt) when `state.lastRotation.id` changes, but the bridge

@@ -185,10 +185,14 @@ if ((Test-Path $resetEngineSrc) -and (Test-Path $resetEngineApp)) {
     Fail 'reset engine missing (src or app)'
 }
 $bridgeText = [System.IO.File]::ReadAllText((Join-Path $Root 'packaging\egress-bridge.mjs'))
-    $bridgeMutators = @("warpRun(exe, ['mode'", "warpRun(exe, ['proxy'", "warpRun(exe, ['connect'", "warpRun(exe, ['disconnect'", "warpRun(exe, ['tunnel'", "warpRun(exe, ['registration'")
-    $bridgeHits = @($bridgeMutators | Where-Object { $bridgeText.Contains($_) })
-    if ($bridgeHits.Count -eq 0 -and $bridgeText.Contains('WARP is managed by the Arcode reset engine')) { Pass 'bridge WARP is read-only' }
-    else { Fail ('bridge WARP is not read-only: ' + ($bridgeHits -join ', ')) }
+    $bridgeRotate = @("cli(['tunnel', 'rotate-keys']", "cli(['registration', 'new']", 'function rotateWarp(', 'function ensureWarpConnected(')
+    $missingRotate = @($bridgeRotate | Where-Object { -not $bridgeText.Contains($_) })
+    if ($missingRotate.Count -eq 0) { Pass 'bridge WARP rotates via warp-cli (tunnel rotate-keys + registration new)' }
+    else { Fail ('bridge WARP rotation missing: ' + ($missingRotate -join ', ')) }
+    if ($bridgeText.Contains("'mode', 'proxy'") -or $bridgeText.Contains("mode', 'proxy")) { Fail 'bridge switches WARP to proxy mode' }
+    else { Pass 'bridge never switches WARP to proxy mode' }
+    if ($bridgeText.Contains('WARP is managed by the Arcode reset engine')) { Pass 'bridge /egress/warp mutations stay engine-owned' }
+    else { Fail 'bridge /egress/warp engine-owned guard missing' }
 
 Section 'Source tree parity'
 if ((Test-Path $appMain) -and (Test-Path $srcMain)) {

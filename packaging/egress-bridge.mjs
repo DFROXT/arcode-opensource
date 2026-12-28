@@ -42,13 +42,245 @@ process.stderr.on('error', () => {})
 process.stdout.on('error', () => {})
 process.on('uncaughtException', (e) => { if (e.code === 'EPIPE') return; console.error('[bridge] uncaught:', e.message) })
 
-// Active global /api/event SSE connections — session events are fanned out here
-const globalSseClients = new Set()
+// The renderer's SDK reconnects its /api/event stream around every prompt.
+// Keep one upstream /api/event pipe alive across those reconnects and fan it
+// out to the current renderer connection(s). Events emitted while no renderer
+// is attached sit in a short ring buffer and replay to the next connection.
+const SSE_EVENT_PATH = /^\/(?:api|global)(?:\/session\/[^/]+)?\/event$/
+const SSE_GLOBAL_PATH = /^\/(?:api|global)\/event$/
+const SSE_BUFFER_MS = 45000
+const SSE_BUFFER_MAX_EVENTS = 600
+const SSE_HUB_IDLE_MS = 60000
+const SSE_HUB_PING_MS = 10000
+const sseHub = {
+  active: false,
+  upstream: null,
+  source: null,
+  statusCode: 200,
+  headers: null,
+  clients: new Set(),
+  buffer: [],
+  seq: 0,
+  deliveredSeq: 0,
+  idleTimer: null,
+  pingTimer: null,
+}
 
-// Ring-buffer of recent SSE events (last 45 s) replayed on renderer reconnect
-// to cover the gap between disconnect and the new upstream pipe being established
-const eventBuffer = []
-const EVENT_BUFFER_MS = 45000
+function isEventStreamRequestPath(pathname) {
+  return SSE_EVENT_PATH.test(pathname)
+}
+
+function isGlobalEventStreamPath(pathname) {
+  return SSE_GLOBAL_PATH.test(pathname)
+}
+
+function sseResponseHeaders(upstream) {
+  const headersOut = { ...upstream.headers }
+  delete headersOut['content-length']
+  delete headersOut['content-encoding']
+  delete headersOut['transfer-encoding']
+  headersOut['content-type'] = headersOut['content-type'] || 'text/event-stream; charset=utf-8'
+  headersOut['cache-control'] = 'no-cache, no-transform'
+  headersOut['x-accel-buffering'] = 'no'
+  return headersOut
+}
+
+// Engines may compress SSE even when asked for identity (older builds/proxies).
+// Decode the stream so frame parsing always sees UTF-8 text/event-stream bytes.
+function openSseSource(upstream) {
+  const encoding = String(upstream.headers['content-encoding'] ?? '')
+    .toLowerCase()
+    .trim()
+  let decoder = null
+  if (encoding === 'gzip' || encoding === 'x-gzip') decoder = zlib.createGunzip()
+  else if (encoding === 'deflate') decoder = zlib.createInflate()
+  else if (encoding === 'br') decoder = zlib.createBrotliDecompress()
+  if (!decoder) {
+    upstream.setEncoding('utf8')
+    return { source: upstream, decoder: null }
+  }
+  const source = upstream.pipe(decoder)
+  source.setEncoding('utf8')
+  return { source, decoder }
+}
+
+function writeSseHead(res, statusCode, headersOut) {
+  try {
+    res.writeHead(statusCode, headersOut)
+    if (typeof res.flushHeaders === 'function') res.flushHeaders()
+    return true
+  } catch {
+    return false
+  }
+}
+
+function isServerConnectedFrame(frame) {
+  const line = frame.split(/\r?\n/).find((entry) => entry.startsWith('data:'))
+  if (!line) return false
+  try {
+    return JSON.parse(line.slice(5).trim())?.type === 'server.connected'
+  } catch {
+    return false
+  }
+}
+
+function finishGlobalSseHub(endClients) {
+  if (!sseHub.active) return
+  sseHub.active = false
+  const clients = [...sseHub.clients]
+  sseHub.clients.clear()
+  if (sseHub.idleTimer) {
+    clearTimeout(sseHub.idleTimer)
+    sseHub.idleTimer = null
+  }
+  if (sseHub.pingTimer) {
+    clearInterval(sseHub.pingTimer)
+    sseHub.pingTimer = null
+  }
+  const { upstream, source } = sseHub
+  sseHub.upstream = null
+  sseHub.source = null
+  sseHub.headers = null
+  sseHub.buffer.length = 0
+  sseHub.seq = 0
+  sseHub.deliveredSeq = 0
+  try {
+    source?.destroy?.()
+  } catch {}
+  try {
+    upstream?.destroy()
+  } catch {}
+  if (endClients) {
+    for (const client of clients) {
+      try {
+        if (!client.writableEnded) client.end()
+      } catch {}
+    }
+  }
+}
+
+function removeGlobalSseClient(res) {
+  if (!sseHub.clients.delete(res)) return
+  if (sseHub.clients.size > 0 || !sseHub.active) return
+  if (sseHub.idleTimer) clearTimeout(sseHub.idleTimer)
+  sseHub.idleTimer = setTimeout(() => {
+    sseHub.idleTimer = null
+    if (sseHub.clients.size === 0) finishGlobalSseHub(false)
+  }, SSE_HUB_IDLE_MS)
+  if (typeof sseHub.idleTimer.unref === 'function') sseHub.idleTimer.unref()
+}
+
+function broadcastGlobalSse(payload) {
+  for (const client of [...sseHub.clients]) {
+    try {
+      if (client.writableEnded) {
+        sseHub.clients.delete(client)
+        continue
+      }
+      client.write(payload)
+    } catch {
+      sseHub.clients.delete(client)
+    }
+  }
+}
+
+function handleGlobalSseFrame(frame) {
+  if (!sseHub.active) return
+  const out = sseFrameToEvents(frame)
+  if (out.length === 0) {
+    // Comment-only frames (heartbeats) pass through and are not replayed.
+    if (!frame.trim()) return
+    broadcastGlobalSse(frame.trim() + '\n\n')
+    return
+  }
+  // The hub emits a fresh server.connected to every attaching renderer.
+  if (isServerConnectedFrame(frame)) return
+  const payload = out.join('\n\n') + '\n\n'
+  const seq = ++sseHub.seq
+  const now = Date.now()
+  if (out.some((entry) => !entry.startsWith(':'))) {
+    sseHub.buffer.push({ seq, t: now, payload })
+    const cutoff = now - SSE_BUFFER_MS
+    while (sseHub.buffer.length > SSE_BUFFER_MAX_EVENTS) sseHub.buffer.shift()
+    while (sseHub.buffer.length > 0 && sseHub.buffer[0].t < cutoff) sseHub.buffer.shift()
+  }
+  broadcastGlobalSse(payload)
+  if (sseHub.clients.size > 0) sseHub.deliveredSeq = seq
+}
+
+function attachGlobalSseClient(res) {
+  if (!sseHub.active) return
+  if (sseHub.idleTimer) {
+    clearTimeout(sseHub.idleTimer)
+    sseHub.idleTimer = null
+  }
+  if (!writeSseHead(res, sseHub.statusCode, sseHub.headers)) {
+    try {
+      res.end()
+    } catch {}
+    return
+  }
+  sseHub.clients.add(res)
+  const detach = () => removeGlobalSseClient(res)
+  res.once('close', detach)
+  res.once('error', detach)
+  try {
+    res.write('data: {"type":"server.connected"}\n\n')
+  } catch {
+    detach()
+    return
+  }
+  for (const entry of sseHub.buffer) {
+    if (entry.seq <= sseHub.deliveredSeq) continue
+    try {
+      res.write(entry.payload)
+    } catch {
+      detach()
+      return
+    }
+    sseHub.deliveredSeq = entry.seq
+  }
+}
+
+function startGlobalSseHub(upstream, res) {
+  sseHub.active = true
+  sseHub.upstream = upstream
+  sseHub.statusCode = upstream.statusCode ?? 200
+  sseHub.headers = sseResponseHeaders(upstream)
+  sseHub.buffer.length = 0
+  sseHub.seq = 0
+  sseHub.deliveredSeq = 0
+  const { source, decoder } = openSseSource(upstream)
+  sseHub.source = decoder ?? source
+  sseHub.pingTimer = setInterval(() => {
+    if (sseHub.clients.size > 0) broadcastGlobalSse(': heartbeat\n\n')
+  }, SSE_HUB_PING_MS)
+  if (typeof sseHub.pingTimer.unref === 'function') sseHub.pingTimer.unref()
+  let pending = ''
+  source.on('data', (chunk) => {
+    pending += chunk
+    let idx
+    while ((idx = pending.search(/\r?\n\r?\n/)) >= 0) {
+      const match = /\r?\n\r?\n/.exec(pending.slice(idx))
+      const frame = pending.slice(0, idx)
+      pending = pending.slice(idx + match[0].length)
+      handleGlobalSseFrame(frame)
+    }
+  })
+  const finish = () => {
+    if (pending.trim()) {
+      handleGlobalSseFrame(pending)
+      pending = ''
+    }
+    finishGlobalSseHub(true)
+  }
+  source.once('end', finish)
+  source.once('error', () => finishGlobalSseHub(true))
+  if (decoder) decoder.once('error', () => finishGlobalSseHub(true))
+  upstream.once('error', () => finishGlobalSseHub(true))
+  upstream.once('aborted', () => finishGlobalSseHub(true))
+  attachGlobalSseClient(res)
+}
 
 const IS_WIN = process.platform === 'win32'
 const EXE = IS_WIN ? '.exe' : ''
@@ -710,7 +942,10 @@ async function refreshCapabilities(caps, root) {
     const text = (status.stdout || status.stderr).trim()
     caps.warpStatusText = text.split(/\r?\n/)[0] || 'Unknown'
     caps.warpProxyOpen = await portOpen(warpProxyPort())
-    caps.warpConnected = warpStatusConnected(text) && caps.warpProxyOpen
+    // The WARP client defaults to tunnel mode (all traffic through the system
+    // interface), where the local proxy port stays closed. Connection state
+    // belongs to warp-cli status; the proxy port is only one way to dial it.
+    caps.warpConnected = warpStatusConnected(text)
   } else {
     caps.warpConnected = false
     caps.warpProxyOpen = false
@@ -747,6 +982,155 @@ export function warpStatusConnected(text) {
 function warpProxyPort() {
   const fromEnv = Number(process.env.ARCODE_WARP_PROXY_PORT)
   return Number.isInteger(fromEnv) && fromEnv > 0 && fromEnv < 65536 ? fromEnv : WARP_PROXY_PORT_DEFAULT
+}
+
+// Cloudflare hands each WARP identity an IPv6 /64; the free-tier bucket follows
+// that /64, not the host address. Two exits in the same /64 count as unchanged.
+export function warpAddressKey(ip) {
+  const raw = String(ip ?? '').trim().toLowerCase()
+  if (!raw) return ''
+  if (!raw.includes(':')) return raw
+  let s = raw.split('%')[0]
+  if (s.includes('.')) {
+    const idx = s.lastIndexOf(':')
+    const v4 = s.slice(idx + 1).split('.')
+    if (v4.length === 4) {
+      const hi = ((Number(v4[0]) << 8) | Number(v4[1])).toString(16)
+      const lo = ((Number(v4[2]) << 8) | Number(v4[3])).toString(16)
+      s = s.slice(0, idx + 1) + hi + ':' + lo
+    }
+  }
+  const halves = s.split('::')
+  let groups
+  if (halves.length === 2) {
+    const left = halves[0] ? halves[0].split(':') : []
+    const right = halves[1] ? halves[1].split(':') : []
+    const missing = Math.max(0, 8 - left.length - right.length)
+    groups = [...left, ...Array(missing).fill('0'), ...right]
+  } else {
+    groups = s.split(':')
+  }
+  return groups.slice(0, 4).map((g) => g.replace(/^0+/, '') || '0').join(':')
+}
+
+export function warpTraceOn(warp) {
+  return /^(on|plus)$/i.test(String(warp ?? '').trim())
+}
+
+function pause(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms))
+}
+
+// Make sure the WARP client is up before a rotation attempt; returns false
+// only when the CLI is missing or the client never reaches Connected.
+async function ensureWarpConnected() {
+  const exe = warpCliPath()
+  if (!exe) return false
+  const statusText = async () => {
+    const st = await warpRun(exe, ['status'], { timeout: 5000 })
+    return `${st.stdout ?? ''}\n${st.stderr ?? ''}`
+  }
+  if (warpStatusConnected(await statusText())) return true
+  await warpRun(exe, ['--accept-tos', 'connect'], { timeout: 15000 })
+  for (let i = 0; i < 15; i += 1) {
+    await pause(1000)
+    if (warpStatusConnected(await statusText())) return true
+  }
+  return false
+}
+
+// Rotate the Cloudflare WARP exit address through warp-cli itself. The proxy
+// port is only open in WarpProxy mode; in tunnel mode the system route carries
+// the trace, so the probe picks whichever lane is actually live.
+async function rotateWarp(config, state, caps, root) {
+  const exe = warpCliPath()
+  if (!exe) {
+    throw new Error(IS_WIN
+      ? 'Cloudflare WARP CLI not found. Install Cloudflare WARP.'
+      : 'warp-cli not found. Install cloudflare-warp from pkg.cloudflareclient.com.')
+  }
+  const curl = curlBinary(root)
+  const cli = (args, timeout = 15000) => warpRun(exe, ['--accept-tos', ...args], { timeout })
+  const statusText = async () => {
+    const st = await cli(['status'], 5000)
+    return `${st.stdout ?? ''}\n${st.stderr ?? ''}`
+  }
+  const connected = async () => warpStatusConnected(await statusText())
+  const probe = async () => {
+    const socks = (await portOpen(warpProxyPort())) ? warpProxyPort() : null
+    return trace(socks, curl)
+  }
+  const ensureConnected = async (waitMs = 20000) => {
+    if (await connected()) return true
+    await cli(['connect'], 15000)
+    const deadline = Date.now() + waitMs
+    while (Date.now() < deadline) {
+      await pause(1200)
+      if (await connected()) return true
+    }
+    return false
+  }
+
+  let before = await probe()
+  for (let i = 0; i < 8 && !(before.ok && warpTraceOn(before.warp)); i += 1) {
+    await pause(1000)
+    before = await probe()
+  }
+  const oldKey = before.ok ? warpAddressKey(before.ip) : ''
+  const accept = (t) => t && t.ok && warpTraceOn(t.warp) && t.ip && warpAddressKey(t.ip) !== oldKey
+  const waitForNewExit = async (ms) => {
+    const deadline = Date.now() + ms
+    while (Date.now() < deadline) {
+      await pause(1200)
+      const t = await probe()
+      if (accept(t)) return t
+    }
+    return null
+  }
+
+  if (!(await ensureConnected())) throw new Error('Cloudflare WARP did not connect')
+
+  const hops = [
+    {
+      label: 'key rotation',
+      waitMs: 24000,
+      run: () => cli(['tunnel', 'rotate-keys'], 15000),
+    },
+    {
+      label: 'tunnel reconnect',
+      waitMs: 16000,
+      run: async () => {
+        await cli(['disconnect'], 10000)
+        await pause(600)
+        await cli(['connect'], 15000)
+      },
+    },
+    {
+      label: 'identity renewal',
+      waitMs: 24000,
+      run: async () => {
+        await cli(['disconnect'], 10000)
+        await cli(['registration', 'delete'], 15000)
+        await pause(900)
+        const fresh = await cli(['registration', 'new'], 30000)
+        if (!fresh.ok) await cli(['register'], 30000)
+        await cli(['connect'], 15000)
+      },
+    },
+  ]
+
+  for (const hop of hops) {
+    await hop.run()
+    const fresh = await waitForNewExit(hop.waitMs)
+    if (fresh) return { ok: true, trace: fresh, note: `Cloudflare WARP ${hop.label}` }
+    await ensureConnected()
+  }
+
+  // Leave the tunnel up after an unsuccessful rotation.
+  await ensureConnected()
+  const after = await probe()
+  if (after.ok && accept(after)) return { ok: true, trace: after, note: 'Cloudflare WARP key rotation' }
+  throw new Error('Cloudflare WARP exit IP did not change')
 }
 
 function readTail(file, max = 400) {
@@ -1227,7 +1611,7 @@ async function rotateSsh(config, root) {
 
 async function rotateMethod(method, config, state, caps, root) {
   switch (method) {
-    case 'cloudflare-warp': throw new Error('WARP rotation is handled by the Arcode reset engine')
+    case 'cloudflare-warp': return rotateWarp(config, state, caps, root)
     case 'tor': return rotateTor(root)
     case 'wireguard': return rotateWireguard(config, root)
     case 'proxy-pool': return rotateProxyPool(config, root)
@@ -2145,14 +2529,8 @@ function sseFrameToEvents(frame) {
   return translated.map((event) => `data: ${JSON.stringify(event)}`)
 }
 
-function pipeTranslatedSse(upstream, res, keepAlive = false) {
-  const headersOut = { ...upstream.headers }
-  delete headersOut['content-length']
-  delete headersOut['content-encoding']
-  delete headersOut['transfer-encoding']
-  headersOut['content-type'] = headersOut['content-type'] || 'text/event-stream; charset=utf-8'
-  headersOut['cache-control'] = 'no-cache, no-transform'
-  headersOut['x-accel-buffering'] = 'no'
+function pipeTranslatedSse(upstream, res) {
+  const headersOut = sseResponseHeaders(upstream)
   let closed = false
   const abort = () => {
     closed = true
@@ -2160,66 +2538,23 @@ function pipeTranslatedSse(upstream, res, keepAlive = false) {
   }
   res.once('close', abort)
   res.once('error', abort)
-  upstream.once('error', () => {
-    if (!closed && !res.writableEnded) {
-      try { res.end() } catch {}
-    }
-  })
-  try {
-    res.writeHead(upstream.statusCode ?? 200, headersOut)
-    if (typeof res.flushHeaders === 'function') res.flushHeaders()
-  } catch {
+  if (!writeSseHead(res, upstream.statusCode ?? 200, headersOut)) {
     abort()
     return
   }
-  if (keepAlive) {
-    globalSseClients.add(res)
-    res.once('close', () => globalSseClients.delete(res))
-    res.once('error', () => globalSseClients.delete(res))
-    // Inject server.connected so the renderer's SDK considers the stream live
-    try { res.write('data: {"type":"server.connected"}\n\n') } catch {}
-    // Replay buffered events to cover the gap between renderer disconnect and
-    // this new upstream pipe being ready — the engine may have already emitted
-    // execution/step/text events that would otherwise be lost
-    if (eventBuffer.length > 0) {
-      const cutoff = Date.now() - EVENT_BUFFER_MS
-      for (const ev of eventBuffer) {
-        if (ev.t > cutoff) { try { res.write(ev.data + '\n\n') } catch {} }
-      }
+  const { source, decoder } = openSseSource(upstream)
+  const fail = () => {
+    if (closed) return
+    closed = true
+    if (!res.writableEnded) {
+      try { res.end() } catch {}
     }
-    // Periodic heartbeat keeps the renderer's SSE client from timing out
-    const hb = setInterval(() => {
-      if (closed || res.writableEnded) { clearInterval(hb); return }
-      try { res.write(': heartbeat\n\n') } catch { clearInterval(hb) }
-    }, 1000)
-    res.once('close', () => clearInterval(hb))
   }
+  source.once('error', fail)
+  upstream.once('error', fail)
+  if (decoder) decoder.once('error', fail)
   let pending = ''
-  const writeFrame = (frame) => {
-    if (closed || res.writableEnded || !frame.trim()) return
-    const out = sseFrameToEvents(frame)
-    // Pass comment-only frames (heartbeats) straight through
-    const payload = out.length === 0
-      ? frame.trim() + '\n\n'
-      : out.join('\n\n') + '\n\n'
-    // Buffer non-heartbeat events so reconnecting renderers get a replay
-    if (keepAlive && out.length > 0) {
-      const now = Date.now()
-      for (const line of out) eventBuffer.push({ t: now, data: line })
-      const cutoff = now - EVENT_BUFFER_MS
-      while (eventBuffer.length && eventBuffer[0].t < cutoff) eventBuffer.shift()
-    }
-    try {
-      if (!res.write(payload)) {
-        upstream.pause()
-        res.once('drain', () => { if (!closed) upstream.resume() })
-      }
-    } catch {
-      abort()
-    }
-  }
-  upstream.setEncoding('utf8')
-  upstream.on('data', (chunk) => {
+  source.on('data', (chunk) => {
     if (closed) return
     pending += chunk
     let idx
@@ -2228,12 +2563,31 @@ function pipeTranslatedSse(upstream, res, keepAlive = false) {
       const match = /\r?\n\r?\n/.exec(pending.slice(idx))
       const frame = pending.slice(0, idx)
       pending = pending.slice(idx + match[0].length)
-      writeFrame(frame)
+      if (!frame.trim()) continue
+      const out = sseFrameToEvents(frame)
+      const payload = out.length === 0
+        ? frame.trim() + '\n\n'
+        : out.join('\n\n') + '\n\n'
+      try {
+        if (!res.write(payload)) {
+          source.pause()
+          res.once('drain', () => { if (!closed) source.resume() })
+        }
+      } catch {
+        abort()
+        return
+      }
     }
   })
-  upstream.once('end', () => {
+  source.once('end', () => {
     if (closed) return
-    if (pending.trim()) writeFrame(pending)
+    if (pending.trim()) {
+      const out = sseFrameToEvents(pending)
+      const payload = out.length === 0
+        ? pending.trim() + '\n\n'
+        : out.join('\n\n') + '\n\n'
+      try { res.write(payload) } catch {}
+    }
     if (!res.writableEnded) {
       try { res.end() } catch {}
     }
@@ -2662,7 +3016,24 @@ function proxyToEngine(req, res, upstreamUrl, body, authHeader) {
     delete headers['if-none-match']
     delete headers['if-modified-since']
   }
+  if (req.method === 'GET' && isEventStreamRequestPath(target.pathname)) {
+    // Chromium sends gzip/br on the renderer's event stream. Engines answer
+    // SSE with gzip, and the proxy has to parse frames to translate stock
+    // events; ask for identity and decode defensively if one answers anyway.
+    headers['accept-encoding'] = 'identity'
+    delete headers['if-none-match']
+    delete headers['if-modified-since']
+  }
+  if (req.method === 'GET' && isGlobalEventStreamPath(target.pathname) && sseHub.active) {
+    // The renderer reconnects its event stream around each prompt; serve it
+    // from the live hub instead of opening another upstream SSE pipe.
+    attachGlobalSseClient(res)
+    return
+  }
   if (authHeader) headers.authorization = authHeader
+  // SSE responses own the upstream stream (the global hub keeps it alive across
+  // renderer reconnects), so the generic request-close teardown must skip them.
+  let sseOwned = false
   const forwarded = http.request(
     {
       hostname: target.hostname,
@@ -2683,8 +3054,9 @@ function proxyToEngine(req, res, upstreamUrl, body, authHeader) {
         /^\/(?:api|global)(?:\/session\/[^/]+)?\/event$/.test(target.pathname) &&
         String(upstream.headers['content-type'] ?? '').toLowerCase().includes('text/event-stream')
       if (sseTarget) {
-        const isGlobal = /^\/(?:api|global)\/event$/.test(target.pathname)
-        pipeTranslatedSse(upstream, res, isGlobal)
+        sseOwned = true
+        if (isGlobalEventStreamPath(target.pathname)) startGlobalSseHub(upstream, res)
+        else pipeTranslatedSse(upstream, res)
         return
       }
       const promptTarget = req.method === 'POST' && /^\/api\/session\/[^/]+\/prompt$/.test(target.pathname)
@@ -2774,103 +3146,6 @@ function proxyToEngine(req, res, upstreamUrl, body, authHeader) {
         })
         return
       }
-      // After a successful prompt, poll the session message list and fan out
-      // synthetic SSE events so the renderer sees the response in real time.
-      // The renderer reconnects to /api/event after sending a prompt, creating
-      // a brief gap during which the engine's real SSE events are lost. The
-      // event buffer in pipeTranslatedSse covers events that arrived before the
-      // reconnect, but events emitted after the reconnect require this poll.
-      if (promptTarget && upstream.statusCode >= 200 && upstream.statusCode < 300) {
-        const sesMatch = /\/api\/session\/([^/]+)\/prompt/.exec(target.pathname)
-        const authHeader = headers['authorization'] ?? headers['Authorization'] ?? ''
-        if (sesMatch && globalSseClients.size > 0) {
-          const sesId = sesMatch[1]
-          const knownIds = new Set()
-          let firstPoll = true
-          let sessionRunning = false
-          let polls = 0
-          const broadcast = (obj) => {
-            const line = 'data: ' + JSON.stringify(obj)
-            for (const c of globalSseClients) {
-              if (!c.writableEnded) { try { c.write(line + '\n\n') } catch {} }
-              else globalSseClients.delete(c)
-            }
-          }
-          const doPoll = () => {
-            if (polls++ > 120) return
-            const msgReq = http.request(
-              { hostname: target.hostname, port: target.port,
-                path: '/api/session/' + sesId + '/message', method: 'GET',
-                headers: authHeader ? { authorization: authHeader } : {} },
-              (msgRes) => {
-                const ch = []
-                msgRes.on('data', d => ch.push(d))
-                msgRes.once('end', () => {
-                  try {
-                    const msgs = JSON.parse(Buffer.concat(ch).toString('utf8'))
-                    const list = Array.isArray(msgs?.data) ? msgs.data : []
-                    if (firstPoll) {
-                      firstPoll = false
-                      for (const m of list) { if (m.id) knownIds.add(m.id) }
-                      setTimeout(doPoll, 500)
-                      return
-                    }
-                    let gotIdle = false
-                    for (const msg of list) {
-                      if (!msg.id || knownIds.has(msg.id)) continue
-                      knownIds.add(msg.id)
-                      const ts = msg.time?.created ?? Date.now()
-                      if (msg.type === 'assistant' && msg.content) {
-                        if (!sessionRunning) {
-                          sessionRunning = true
-                          broadcast({ id: 'evt_' + sesId + '-xs', type: 'session.execution.started',
-                            data: { sessionID: sesId }, durable: { aggregateID: sesId, seq: Date.now(), version: 1 }, created: ts })
-                        }
-                        const model = typeof msg.model === 'object' ? msg.model
-                          : { id: String(msg.model ?? 'unknown'), providerID: 'opencode', variant: 'default' }
-                        broadcast({ id: 'evt_' + msg.id + '-ss', type: 'session.step.started',
-                          data: { sessionID: sesId, assistantMessageID: msg.id, agent: msg.agent ?? 'build',
-                            model, started: ts },
-                          durable: { aggregateID: sesId, seq: Date.now() + 1, version: 1 }, created: ts })
-                        const text = (msg.content ?? []).filter(p => p.type === 'text').map(p => p.text ?? '').join('')
-                        if (text) {
-                          broadcast({ id: 'evt_' + msg.id + '-ts', type: 'session.text.started',
-                            data: { sessionID: sesId, assistantMessageID: msg.id, ordinal: 0 },
-                            durable: { aggregateID: sesId, seq: Date.now() + 2, version: 1 }, created: ts })
-                          broadcast({ id: 'evt_' + msg.id + '-td', type: 'session.text.delta',
-                            data: { sessionID: sesId, assistantMessageID: msg.id, ordinal: 0, delta: text }, created: ts })
-                          broadcast({ id: 'evt_' + msg.id + '-te', type: 'session.text.ended',
-                            data: { sessionID: sesId, assistantMessageID: msg.id, ordinal: 0, text },
-                            durable: { aggregateID: sesId, seq: Date.now() + 3, version: 1 }, created: ts })
-                        }
-                        broadcast({ id: 'evt_' + msg.id + '-sw', type: 'session.step.streamed',
-                          data: { sessionID: sesId, assistantMessageID: msg.id },
-                          durable: { aggregateID: sesId, seq: Date.now() + 4, version: 1 }, created: ts })
-                        broadcast({ id: 'evt_' + msg.id + '-se', type: 'session.step.ended',
-                          data: { sessionID: sesId, assistantMessageID: msg.id,
-                            finish: msg.finish ?? 'stop', cost: msg.cost ?? 0, tokens: msg.tokens ?? {} },
-                          durable: { aggregateID: sesId, seq: Date.now() + 5, version: 1 }, created: ts })
-                      } else if (msg.type === 'idle') {
-                        gotIdle = true
-                      }
-                    }
-                    if (gotIdle) {
-                      sessionRunning = false
-                      broadcast({ id: 'evt_' + sesId + '-xe-' + Date.now(), type: 'session.execution.succeeded',
-                        data: { sessionID: sesId }, durable: { aggregateID: sesId, seq: Date.now() + 6, version: 1 }, created: Date.now() })
-                    } else {
-                      setTimeout(doPoll, 500)
-                    }
-                  } catch { setTimeout(doPoll, 500) }
-                })
-              }
-            )
-            msgReq.on('error', () => setTimeout(doPoll, 1000))
-            msgReq.end()
-          }
-          setTimeout(doPoll, 500)
-        }
-      }
       // Stock engines return /api/skill in their own schema; rewrite it into
       // the fork renderer's Skill.Info shape before the renderer decodes it.
       const skillTarget = req.method === 'GET' && target.pathname === '/api/skill'
@@ -2957,11 +3232,11 @@ function proxyToEngine(req, res, upstreamUrl, body, authHeader) {
     }
   })
   res.once('close', () => {
-    if (!res.writableEnded) {
+    if (!sseOwned && !res.writableEnded) {
       try { forwarded.destroy() } catch {}
     }
   })
-  req.once('aborted', () => { try { forwarded.destroy() } catch {} })
+  req.once('aborted', () => { if (!sseOwned) { try { forwarded.destroy() } catch {} } })
   if (body && body.length) forwarded.write(body)
   forwarded.end()
 }
@@ -3439,10 +3714,19 @@ export async function main(argv = process.argv.slice(2)) {
           state.rotating = true
           await flush()
           const fromIp = state.currentIp
-          const requested = body.method && METHODS.includes(body.method) ? body.method : config.activeMethod ?? 'auto'
+          await refreshCapabilities(caps, root)
+          const requested = body.method && METHODS.includes(body.method)
+            ? body.method
+            : (config.activeMethod && config.activeMethod !== 'auto' && config.mode !== 'auto'
+              ? config.activeMethod
+              : 'auto')
+          await ensureWarpConnected()
+          const configured = (config.failoverOrder ?? defaultConfig().failoverOrder)
+            .filter((m) => METHODS.includes(m) && m !== 'direct')
           const order = requested === 'auto'
-            ? (config.failoverOrder ?? defaultConfig().failoverOrder).filter((m) => m !== 'direct')
+            ? (configured.includes('cloudflare-warp') ? configured : ['cloudflare-warp', ...configured])
             : [requested]
+          const errors = []
           let lastError = ''
           let outcome = null
           let usedMethod = requested
@@ -3453,9 +3737,11 @@ export async function main(argv = process.argv.slice(2)) {
               break
             } catch (err) {
               lastError = err.message ?? String(err)
+              errors.push(`${method}: ${lastError}`)
               if (requested !== 'auto') break
             }
           }
+          if (errors.length > 1) lastError = errors.join('; ').slice(0, 500)
           state.rotating = false
           if (!outcome) {
             const failed = {

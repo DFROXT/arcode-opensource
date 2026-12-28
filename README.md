@@ -52,7 +52,7 @@ readable, build reproducible.
 
 Arcode now ships the same hands-free reset stack as the Open Ghost build:
 
-- WARP full-tunnel identity rotation that verifies a real new exit IP (`warp=on`) before reporting success and restores WARP if every attempt fails.
+- Cloudflare WARP identity rotation from both the Reset Limit dialog (bridge `/egress/rotate`) and the toolbar (reset engine): `tunnel rotate-keys` first, registration renewal fallback, `warp=on|plus` + new IPv6 /64 verification before success. Tunnel mode needs no proxy port.
 - Automatic detection of free-limit notices in the engine log and the UI (Auto-rotate), including retries after a failed hop.
 - Local cleanup of limit-reached messages in drafts and opencode databases without deleting chat history.
 - Auto-continue: affected chats are queued, reloaded after the app restarts, and continued automatically.

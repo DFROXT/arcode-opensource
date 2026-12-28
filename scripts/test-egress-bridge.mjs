@@ -19,7 +19,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { spawn } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
-import { warpStatusConnected, translateStockEvent, ensureStockNativeModelConfig } from '../packaging/egress-bridge.mjs'
+import { warpStatusConnected, warpAddressKey, warpTraceOn, translateStockEvent, ensureStockNativeModelConfig } from '../packaging/egress-bridge.mjs'
 
 const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const BRIDGE = path.join(repo, 'packaging', 'egress-bridge.mjs')
@@ -169,7 +169,8 @@ await fsp.writeFile(warpScript, [
   `const callsFile = ${JSON.stringify(warpCalls)}`,
   `const ipFile = ${JSON.stringify(warpIp)}`,
   `const proxyPort = ${warpPort}`,
-  "const args = process.argv.slice(2)",
+  "const rawArgs = process.argv.slice(2)",
+  "const args = rawArgs.filter((a) => a !== '--accept-tos')",
   "fs.appendFileSync(callsFile, args.join(' ') + '\\n')",
   "const state = fs.existsSync(stateFile) ? JSON.parse(fs.readFileSync(stateFile, 'utf8')) : { connected: false, protocol: 'MASQUE', identity: 0 }",
   "const save = () => fs.writeFileSync(stateFile, JSON.stringify(state))",
@@ -177,6 +178,7 @@ await fsp.writeFile(warpScript, [
   "if (cmd === 'status') { console.log(state.connected ? 'Status update: Connected\\nNetwork: unstable' : 'Status update: Disconnected'); process.exit(0) }",
   "if (cmd === 'settings') { console.log('Merged configuration:\\n\\t(consumer overrides)\\tMode: WarpProxy on port ' + proxyPort + '\\n\\t(consumer overrides)\\tWARP tunnel protocol: ' + state.protocol); process.exit(0) }",
   "if (args[0] === 'tunnel' && args[1] === 'protocol' && args[2] === 'set') { state.protocol = args[3].toUpperCase(); save(); process.exit(0) }",
+  "if (args[0] === 'tunnel' && args[1] === 'rotate-keys') { state.identity += 1; fs.writeFileSync(ipFile, '203.0.113.' + (10 + state.identity)); save(); process.exit(0) }",
   "if (cmd === 'connect') { state.connected = true; save(); process.exit(0) }",
   "if (cmd === 'disconnect') { state.connected = false; save(); process.exit(0) }",
   "if (cmd === 'registration new' || cmd === 'register') { state.identity += 1; fs.writeFileSync(ipFile, '203.0.113.' + (10 + state.identity)); save(); process.exit(0) }",
@@ -250,6 +252,19 @@ await check('warp-cli status text is parsed in every shape', () => {
   assert(!warpStatusConnected('Status update: Disconnected'), 'Disconnected treated as Connected')
   assert(!warpStatusConnected('Network: unstable'), 'unrelated text treated as Connected')
   return 'Connected / Connecting / Disconnected'
+})
+
+await check('WARP exit identity follows the IPv6 /64 and accepts on/plus', () => {
+  const a = warpAddressKey('2a09:bac5:3c0f:1d05::2e4:83')
+  const b = warpAddressKey('2a09:bac5:3c08:25c3::3c3:1')
+  const same = warpAddressKey('2a09:bac5:3c0f:1d05:0:0:1:2')
+  assert(a === '2a09:bac5:3c0f:1d05', `bad key ${a}`)
+  assert(b === '2a09:bac5:3c08:25c3', `bad key ${b}`)
+  assert(a === same, 'same /64 not collapsed')
+  assert(a !== b, 'different /64 collided')
+  assert(warpAddressKey('203.0.113.10') === '203.0.113.10', 'ipv4 key wrong')
+  assert(warpTraceOn('on') && warpTraceOn('plus') && !warpTraceOn('off') && !warpTraceOn(''), 'warp=on parsing wrong')
+  return 'warpAddressKey / warpTraceOn verified'
 })
 
 await check('bridge starts in front of the stub engine', async () => {
@@ -444,7 +459,7 @@ await check('fork prompt bodies are translated for the stock engine', async () =
   return 'retried with {prompt:{text,...}}'
 })
 
-await check('WARP is read-only in the bridge and rotation is owned by the reset engine', async () => {
+await check('WARP rotation runs through warp-cli and changes the exit IP', async () => {
   const response = await fetch(bridgeUrl + '/_arcodeapp/egress/rotate', {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
@@ -452,11 +467,15 @@ await check('WARP is read-only in the bridge and rotation is owned by the reset 
   })
   assert(response.status === 200, `rotate status ${response.status}`)
   const body = await response.json()
-  assert(body.ok === false, 'bridge claimed a WARP rotation')
-  assert(/Arcode reset engine/i.test(body.result?.detail ?? ''), `unexpected detail: ${body.result?.detail}`)
+  assert(body.ok === true, `WARP rotation failed: ${body.result?.detail}`)
+  assert(body.result?.method === 'cloudflare-warp', `unexpected method ${body.result?.method}`)
+  assert(body.result?.toIp === '203.0.113.11', `unexpected toIp ${body.result?.toIp}`)
   const polled = await (await fetch(bridgeUrl + '/_arcodeapp/egress')).json()
-  assert(polled.state.lastRotation?.id === body.result.id, 'state.lastRotation id does not match the refused result')
-  assert(polled.state.lastRotation?.ok === false, 'state.lastRotation not marked failed')
+  assert(polled.state.lastRotation?.id === body.result.id, 'state.lastRotation id does not match result')
+  assert(polled.state.lastRotation?.ok === true, 'state.lastRotation not marked ok')
+
+  const calls = fs.readFileSync(warpCalls, 'utf8')
+  assert(/tunnel rotate-keys/.test(calls), 'warp-cli key rotation was not invoked')
 
   const warpCall = await (await fetch(bridgeUrl + '/_arcodeapp/egress/warp', {
     method: 'POST',
@@ -465,9 +484,6 @@ await check('WARP is read-only in the bridge and rotation is owned by the reset 
   })).json()
   assert(warpCall.ok === false, 'bridge connect action was allowed')
   assert(/Arcode reset engine/i.test(warpCall.output ?? ''), 'read-only WARP message missing')
-
-  const calls = fs.readFileSync(warpCalls, 'utf8')
-  assert(!/^(registration|tunnel|mode|connect|disconnect|proxy)( |$)/m.test(calls), 'bridge mutated WARP')
   return body.result.detail
 })
 
