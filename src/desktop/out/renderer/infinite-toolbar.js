@@ -191,6 +191,47 @@
     .acd-link-text small { font-size: 9.5px; color: #908dab; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .acd-arrow { flex: 0 0 auto; font-size: 11px; color: #77748f; }
     .acd-foot { margin-top: 10px; text-align: center; font-size: 10px; color: #77748f; }
+    .acd-rpc {
+      padding: 9px 10px; border-radius: 10px;
+      background: rgba(255,255,255,.045); border: 1px solid rgba(255,255,255,.07);
+      display: flex; flex-direction: column; gap: 8px;
+    }
+    .acd-rpc-row { display: flex; align-items: center; gap: 9px; }
+    .acd-rpc-copy { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+    .acd-rpc-copy b { font-size: 12px; font-weight: 650; color: #f1effc; }
+    .acd-rpc-copy small { font-size: 10px; color: #9b98b8; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .acd-rpc-dot { flex: 0 0 8px; width: 8px; height: 8px; border-radius: 50%; background: #5c5878; }
+    .acd-rpc-dot.on { background: #3ba55d; box-shadow: 0 0 8px rgba(59,165,93,.8); }
+    .acd-rpc-dot.err { background: #f5a524; }
+    .acd-switch {
+      position: relative; flex: 0 0 38px; width: 38px; height: 22px; padding: 0;
+      border-radius: 999px; border: 0; background: rgba(255,255,255,.16); cursor: pointer;
+      transition: background .15s ease;
+    }
+    .acd-switch::after {
+      content: ""; position: absolute; top: 3px; left: 3px; width: 16px; height: 16px;
+      border-radius: 50%; background: #fff; transition: transform .15s ease;
+    }
+    .acd-switch[aria-pressed="true"] { background: #5865F2; }
+    .acd-switch[aria-pressed="true"]::after { transform: translateX(16px); }
+    .acd-rpc-idrow { display: flex; gap: 6px; }
+    .acd-rpc-idrow input {
+      flex: 1 1 auto; min-width: 0; height: 30px; padding: 0 9px;
+      border-radius: 8px; border: 1px solid rgba(255,255,255,.14);
+      background: rgba(0,0,0,.28); color: #f1effc; font: inherit; font-size: 11px;
+      font-family: ui-monospace, Consolas, monospace; outline: none;
+    }
+    .acd-rpc-idrow input:focus { border-color: #a5b4fc; }
+    .acd-rpc-idrow button {
+      flex: 0 0 auto; height: 30px; padding: 0 11px; border-radius: 8px; border: 0;
+      background: #5865F2; color: #fff; font: inherit; font-size: 11px; font-weight: 700; cursor: pointer;
+    }
+    .acd-rpc-idrow button:hover { background: #4752c4; }
+    .acd-rpc-help { display: flex; justify-content: space-between; align-items: center; gap: 8px; font-size: 10px; color: #8f8cab; }
+    .acd-rpc-help button {
+      border: 0; background: none; padding: 0; color: #a5b4fc; font: inherit; font-size: 10px;
+      cursor: pointer; text-decoration: underline; text-underline-offset: 2px;
+    }
     @media (prefers-reduced-motion: reduce) { #acd-panel.open { animation: none; } }
 
     /* GitHub auto-update button — animated pride stripes */
@@ -792,6 +833,19 @@
     '</div>' +
     '<div class="acd-section-label">Links</div>' +
     '<div class="acd-links">' + linksHtml + '</div>' +
+    '<div class="acd-section-label">Discord Activity</div>' +
+    '<div class="acd-rpc">' +
+      '<div class="acd-rpc-row">' +
+        '<span class="acd-rpc-dot" id="acd-rpc-dot" aria-hidden="true"></span>' +
+        '<div class="acd-rpc-copy"><b>Show my activity in Discord</b><small id="acd-rpc-status">Checking\u2026</small></div>' +
+        '<button type="button" class="acd-switch" id="acd-rpc-toggle" aria-pressed="false" aria-label="Show my Arcode activity in Discord"></button>' +
+      '</div>' +
+      '<div class="acd-rpc-idrow">' +
+        '<input type="text" id="acd-rpc-client" inputmode="numeric" autocomplete="off" spellcheck="false" placeholder="Discord Application ID" aria-label="Discord Application ID" />' +
+        '<button type="button" id="acd-rpc-save">Save</button>' +
+      '</div>' +
+      '<div class="acd-rpc-help"><span>Uses your Discord developer app id</span><button type="button" id="acd-rpc-portal">Create one \u2197</button></div>' +
+    '</div>' +
     '<div class="acd-foot">Arcode Open Source \u00b7 MIT \u00b7 no license key, no trial</div>';
   document.body.appendChild(panel);
 
@@ -811,6 +865,7 @@
     communityBtn.setAttribute("aria-expanded", panelOpen ? "true" : "false");
     if (panelOpen) {
       if (!guildLoaded) loadGuildInfo();
+      if (typeof refreshRpc === "function") refreshRpc();
       const joinBtn = document.getElementById("acd-join");
       if (joinBtn) joinBtn.focus();
     }
@@ -868,6 +923,135 @@
   document.addEventListener("keydown", (e) => {
     if (e.key === "Escape" && panelOpen) setPanel(false);
   });
+
+  // ---- Discord Rich Presence (main-process IPC bridge) ------------------
+  const rpcEls = {
+    dot: document.getElementById("acd-rpc-dot"),
+    status: document.getElementById("acd-rpc-status"),
+    toggle: document.getElementById("acd-rpc-toggle"),
+    client: document.getElementById("acd-rpc-client"),
+    save: document.getElementById("acd-rpc-save"),
+    portal: document.getElementById("acd-rpc-portal"),
+  };
+  let rpcState = { enabled: true, configured: false, connected: false, clientId: "", lastError: "" };
+
+  function renderRpc(next) {
+    if (next && typeof next === "object") rpcState = Object.assign({}, rpcState, next);
+    const enabled = rpcState.enabled !== false;
+    rpcEls.toggle.setAttribute("aria-pressed", enabled ? "true" : "false");
+    if (document.activeElement !== rpcEls.client && rpcEls.client.value !== (rpcState.clientId || "")) {
+      rpcEls.client.value = rpcState.clientId || "";
+    }
+    let text = "Off";
+    let cls = "";
+    if (enabled) {
+      if (rpcState.connected) {
+        text = "Connected \u2014 friends see your activity";
+        cls = "on";
+      } else if (!rpcState.configured) {
+        text = "Paste your Discord Application ID below";
+        cls = "err";
+      } else {
+        text = rpcState.lastError || "Waiting for Discord\u2026";
+        cls = "err";
+      }
+    }
+    rpcEls.dot.className = "acd-rpc-dot" + (cls ? " " + cls : "");
+    rpcEls.status.textContent = text;
+  }
+
+  async function refreshRpc() {
+    const statusFn = updateApi("discordStatus");
+    if (!hasIPC || !statusFn) return;
+    try { renderRpc(await statusFn()); } catch {}
+  }
+
+  rpcEls.toggle.addEventListener("click", async () => {
+    const cfgFn = updateApi("discordConfig");
+    if (!hasIPC || !cfgFn) return;
+    const next = !(rpcState.enabled !== false);
+    try {
+      renderRpc(await cfgFn({ enabled: next }));
+      showToast(next ? "Discord activity enabled" : "Discord activity hidden", 2600);
+    } catch {}
+  });
+
+  async function saveRpcClientId() {
+    const cfgFn = updateApi("discordConfig");
+    if (!hasIPC || !cfgFn) return;
+    const raw = String(rpcEls.client.value || "").trim();
+    const digits = raw.replace(/[^\d]/g, "");
+    if (raw && !/^\d{15,25}$/.test(digits)) {
+      showToast("Application ID is a 17-20 digit number from the Discord developer portal.", 6000);
+      return;
+    }
+    try {
+      const st = await cfgFn({ clientId: digits });
+      renderRpc(st);
+      rpcEls.client.blur();
+      showToast(digits ? "Discord Application ID saved" : "Discord Application ID cleared", 3000);
+    } catch (err) {
+      showToast("Could not save Discord Application ID", 4000);
+    }
+  }
+  rpcEls.save.addEventListener("click", saveRpcClientId);
+  rpcEls.client.addEventListener("keydown", (e) => {
+    if (e.key === "Enter") { e.preventDefault(); saveRpcClientId(); }
+  });
+  rpcEls.portal.addEventListener("click", () => {
+    const openFn = updateApi("discordOpenPortal");
+    if (openFn) openFn().catch(() => {});
+    else openExternal("https://discord.com/developers/applications");
+  });
+
+  const onDiscordFn = updateApi("onDiscordStatus");
+  if (hasIPC && onDiscordFn) onDiscordFn((st) => renderRpc(st));
+  refreshRpc();
+
+  // Report what the user is doing so Discord shows it under the Arcode app.
+  function detectActivity() {
+    const url = String(location.hash || "") + String(location.pathname || "");
+    const inSettings = /settings/i.test(url);
+    const inSession = /session/i.test(url);
+    let title = "";
+    const selectors = [
+      '[data-slot="session-header"] input',
+      'main [data-component="inline-input"]',
+      'main h1',
+      'header h1',
+    ];
+    for (const sel of selectors) {
+      const el = document.querySelector(sel);
+      if (!el || el.offsetParent === null) continue;
+      const value = String(el.value || el.textContent || "").trim();
+      if (value && value.length <= 80) { title = value; break; }
+    }
+    let details = "Browsing Arcode";
+    let state = "Open Source workspace";
+    if (inSettings) {
+      details = "Settings";
+      state = "Arcode Open Source";
+    } else if (inSession) {
+      details = title || "In a chat";
+      state = "Arcode Open Source";
+    } else if (title) {
+      details = title;
+    }
+    return { details, state };
+  }
+
+  let lastActivityJson = "";
+  function reportActivity(force) {
+    const sendFn = updateApi("discordActivity");
+    if (!hasIPC || !sendFn) return;
+    const act = detectActivity();
+    const json = JSON.stringify(act);
+    if (!force && json === lastActivityJson) return;
+    lastActivityJson = json;
+    Promise.resolve(sendFn(act)).catch(() => {});
+  }
+  reportActivity(true);
+  setInterval(() => reportActivity(false), 5000);
 
   render();
   if (hasIPC && window.electron.setAuto) window.electron.setAuto(autoRotate).catch(() => {});

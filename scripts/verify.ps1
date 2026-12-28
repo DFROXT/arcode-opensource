@@ -194,6 +194,48 @@ $bridgeText = [System.IO.File]::ReadAllText((Join-Path $Root 'packaging\egress-b
     if ($bridgeText.Contains('WARP is managed by the Arcode reset engine')) { Pass 'bridge /egress/warp mutations stay engine-owned' }
     else { Fail 'bridge /egress/warp engine-owned guard missing' }
 
+Section 'Discord Rich Presence'
+$discordIpcSrc = Join-Path $Root 'src\desktop\out\main\arcode-discord-ipc.js'
+$discordIpcApp = Join-Path $Root 'app\desktop-pkg\out\main\arcode-discord-ipc.js'
+$discordPresSrc = Join-Path $Root 'src\desktop\out\main\arcode-discord-presence.js'
+$discordPresApp = Join-Path $Root 'app\desktop-pkg\out\main\arcode-discord-presence.js'
+if ((Test-Path $discordIpcSrc) -and (Test-Path $discordPresSrc)) {
+    $discordIpcText = [System.IO.File]::ReadAllText($discordIpcSrc)
+    $discordPresText = [System.IO.File]::ReadAllText($discordPresSrc)
+    $discordToolbarText = [System.IO.File]::ReadAllText((Join-Path $Root 'src\desktop\out\renderer\infinite-toolbar.js'))
+    $discordPreloadText = [System.IO.File]::ReadAllText((Join-Path $Root 'src\desktop\out\preload\index.cjs'))
+    $discordIpcMarkers = @('discord-ipc-', 'SET_ACTIVITY', 'OP_HANDSHAKE', 'OP_PING', 'encodeFrame', 'decodeFrames')
+    $missingIpc = @($discordIpcMarkers | Where-Object { -not $discordIpcText.Contains($_) })
+    if ($missingIpc.Count -eq 0) { Pass 'discord IPC client carries handshake, frames, ping' }
+    else { Fail ('discord IPC client missing: ' + ($missingIpc -join ', ')) }
+    $discordPresMarkers = @('arcode:discord-status', 'arcode:discord-config', 'arcode:discord-activity', 'arcode:discord-open-invite', 'arcode:discord-open-portal', 'arcode:discord-status-changed', 'DISCORD_INVITE')
+    $missingPres = @($discordPresMarkers | Where-Object { -not $discordPresText.Contains($_) })
+    if ($missingPres.Count -eq 0) { Pass 'discord presence registers IPC channels + invite' }
+    else { Fail ('discord presence missing: ' + ($missingPres -join ', ')) }
+    if ($discordIpcText.Contains('https://discord.gg/b3dtm7jNN')) { Pass 'discord invite points at the Arcode server' }
+    else { Fail 'discord invite link missing from IPC module' }
+    if ($discordToolbarText.Contains('Show my activity in Discord') -and $discordToolbarText.Contains('acd-rpc-client') -and $discordToolbarText.Contains('discordActivity')) {
+        Pass 'toolbar carries Discord Activity controls + activity reporter'
+    } else { Fail 'toolbar missing Discord Activity controls' }
+    if ($discordPreloadText.Contains('discordStatus') -and $discordPreloadText.Contains('onDiscordStatus') -and $discordPreloadText.Contains('arcode:discord-status-changed')) {
+        Pass 'preload exposes Discord bridge under arcode namespace'
+    } else { Fail 'preload missing Discord bridge' }
+    if (Test-Path $discordIpcApp) {
+        $h1 = (Get-FileHash $discordIpcSrc -Algorithm SHA256).Hash
+        $h2 = (Get-FileHash $discordIpcApp -Algorithm SHA256).Hash
+        if ($h1 -eq $h2) { Pass 'app and src discord IPC client are identical' }
+        else { Fail 'app and src discord IPC client differ; run scripts/build.ps1' }
+    } else { Fail 'app copy of discord IPC client missing' }
+    if (Test-Path $discordPresApp) {
+        $h3 = (Get-FileHash $discordPresSrc -Algorithm SHA256).Hash
+        $h4 = (Get-FileHash $discordPresApp -Algorithm SHA256).Hash
+        if ($h3 -eq $h4) { Pass 'app and src discord presence are identical' }
+        else { Fail 'app and src discord presence differ; run scripts/build.ps1' }
+    } else { Fail 'app copy of discord presence missing' }
+} else {
+    Fail 'discord presence modules missing from src tree'
+}
+
 Section 'Source tree parity'
 if ((Test-Path $appMain) -and (Test-Path $srcMain)) {
     $a = (Get-FileHash $appMain -Algorithm SHA256).Hash

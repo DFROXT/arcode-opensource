@@ -3,6 +3,31 @@
 All notable changes to Arcode are documented here. Versions follow the
 application's own version scheme (see `app/VERSION`).
 
+## [2027.2.28.2-v2-beta] - 2026-12-28
+
+### Added
+
+- **Discord Rich Presence activity extension** (Community panel, bottom-left
+  toolbar). Friends see what you are doing in Arcode under the app name, with
+  a **Join the Discord** button on the presence card linking to
+  https://discord.gg/b3dtm7jNN.
+  - Native Discord IPC client in the main process
+    (`arcode-discord-ipc.js` + `arcode-discord-presence.js`): speaks the
+    `discord-ipc-0..9` pipe directly on Windows and Linux (including snap and
+    flatpak socket paths), handshake, heartbeats, dedupe, reconnect, clean
+    clear on quit. No external RPC dependency or webhook.
+  - Activity is pushed from the renderer: current chat title when viewing a
+    session, `Settings`, or `Browsing Arcode`, refreshed every 5 s.
+  - Toggle **Show my activity in Discord**, paste your Discord Application ID
+    (from https://discord.com/developers/applications -> Rich Presence),
+    Save. Config lives in `userData/arcode-discord-presence.json`; the
+    header shows connected / waiting / missing-id state live.
+  - Preload bridge: `discordStatus`, `discordConfig`, `discordActivity`,
+    `discordOpenInvite`, `discordOpenPortal`, `onDiscordStatus` under
+    `window.electron.arcode`.
+  - `scripts/test-discord-presence.mjs`: codec, pipe discovery, activity
+    shape, and a live round-trip against a fake discord-ipc server.
+
 ## [2027.2.28.1-v2-beta] — 2026-12-28
 
 ### Added

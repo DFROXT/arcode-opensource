@@ -37,7 +37,7 @@ const REQUIRED = [
   'scripts/build-linux.sh', 'scripts/verify-linux.sh',
   'scripts/package-release-linux.sh', 'scripts/fetch-engine.mjs',
   'scripts/fetch-deps.mjs', 'scripts/build-launcher.ps1',
-  'scripts/test-service-shim.mjs',
+  'scripts/test-service-shim.mjs', 'scripts/test-discord-presence.mjs',
   'scripts/test-egress-bridge.mjs', 'scripts/test-linux-egress.mjs',
   'scripts/test-fetch-engine.mjs', 'scripts/test-tor-prompt.mjs',
   'scripts/smoke-linux-engine.mjs',
@@ -56,6 +56,8 @@ const REQUIRED = [
   'docs/ARCHITECTURE.md', 'docs/BUILDING.md', 'docs/BUILDING-LINUX.md',
   'docs/CODE-SIGNING.md', 'docs/INSTALL-LINUX.md', 'docs/PATCHING.md', 'docs/RELEASING.md',
   'src/desktop/package.json', 'src/desktop/out/main/index.js',
+  'src/desktop/out/main/arcode-discord-ipc.js',
+  'src/desktop/out/main/arcode-discord-presence.js',
   'src/desktop/out/preload/index.cjs', 'src/desktop/out/renderer/index.html',
   '.github/workflows/ci.yml', '.github/workflows/linux.yml',
 ]

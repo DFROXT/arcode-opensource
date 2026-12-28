@@ -89,6 +89,24 @@ the Discord server invite, developer profile and links:
 - Telegram: [@ExploitArc](https://t.me/ExploitArc)
 - GitHub: [e2sy/arcode-opensource](https://github.com/e2sy/arcode-opensource)
 
+### Discord activity (Rich Presence)
+
+The Community panel in the bottom-left toolbar now carries a **Discord
+Activity** section. Turn on **Show my activity in Discord**, paste your Discord
+Application ID (Discord Developer Portal → your app → Rich Presence), hit
+**Save**, and friends see what you are doing in Arcode — current chat title,
+Settings, or Browsing Arcode — with a **Join the Discord** button pointing at
+[discord.gg/b3dtm7jNN](https://discord.gg/b3dtm7jNN).
+
+- Native Discord IPC client in the main process (`arcode-discord-ipc.js`,
+  `arcode-discord-presence.js`): talks `discord-ipc-0..9` directly on Windows
+  and Linux (including snap/flatpak paths), with heartbeat, dedupe, reconnect
+  and a clean clear on quit. No webhook, no external RPC package.
+- Config is stored in `userData/arcode-discord-presence.json`; the toggle,
+  status dot and ID field live in the same panel.
+- Covered by `scripts/test-discord-presence.mjs` (codec, pipe discovery,
+  activity shape, live round-trip against a fake discord-ipc server).
+
 "Join Discord server" opens the invite, "Open Discord" opens Discord, and
 "Add Friend" copies the developer's Discord handle.
 
@@ -214,7 +232,7 @@ Grab the latest from **[Releases](https://github.com/e2sy/arcode-opensource/rele
 | File | Size | Use it for |
 | --- | --- | --- |
 | `arcode-opensource-setup.exe` | 289 MB | Per-user installer — Start-menu entry, uninstaller, no admin |
-| `arcode-opensource-2027.2.28.1-v2-beta-win-x64.zip` | 392 MB | Portable tree — run from a folder or USB stick |
+| `arcode-opensource-2027.2.28.2-v2-beta-win-x64.zip` | 392 MB | Portable tree — run from a folder or USB stick |
 | `SHA256SUMS.txt` | 213 B | Verify the download before you run it |
 
 The current release binaries are unsigned, so SmartScreen may show a
