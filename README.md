@@ -214,7 +214,7 @@ Grab the latest from **[Releases](https://github.com/e2sy/arcode-opensource/rele
 | File | Size | Use it for |
 | --- | --- | --- |
 | `arcode-opensource-setup.exe` | 289 MB | Per-user installer — Start-menu entry, uninstaller, no admin |
-| `arcode-opensource-2027.2.21.21-v2-beta-win-x64.zip` | 392 MB | Portable tree — run from a folder or USB stick |
+| `arcode-opensource-2027.2.28.1-v2-beta-win-x64.zip` | 392 MB | Portable tree — run from a folder or USB stick |
 | `SHA256SUMS.txt` | 213 B | Verify the download before you run it |
 
 The current release binaries are unsigned, so SmartScreen may show a

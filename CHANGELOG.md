@@ -3,10 +3,24 @@
 All notable changes to Arcode are documented here. Versions follow the
 application's own version scheme (see `app/VERSION`).
 
-## [Unreleased]
+## [2027.2.28.1-v2-beta] — 2026-12-28
 
 ### Added
 
+- **One-message-late fix for Linux chat (#32).** The bridge keeps a single
+  persistent global SSE upstream with a 45 s ring replay, fresh
+  `server.connected` on subscribe, 10 s heartbeats and 60 s idle teardown;
+  SSE requests force `accept-encoding: identity` with a gzip/deflate/br
+  fallback, so streamed chat replies land on the first turn.
+- **WARP rotation through the bridge** (`packaging/egress-bridge.mjs`).
+  `POST /_arcodeapp/egress/rotate` with `cloudflare-warp` (or `auto`) runs
+  `warp-cli tunnel rotate-keys`, falls back to `registration delete` +
+  `registration new`, and only reports success when the trace shows
+  `warp=on|plus` with a new IPv6 /64. Works in tunnel mode without proxy port
+  40000; records `state.lastRotation`, returns per-method `errors`.
+- **Reset Limit Now / Auto-rotate** (dialog + bottom-left toolbar) now change
+  the public exit IP through `warp-cli` from both the bridge and the reset
+  engine; the toolbar IP also shows connected in tunnel mode.
 - **GitHub auto-update** (`src/desktop/out/main/arcode-github-update.js`,
   `arcode-update-core.js`). Checks `e2sy/arcode-opensource` latest release,
   picks the platform asset, verifies SHA-256 against `SHA256SUMS.txt` or the

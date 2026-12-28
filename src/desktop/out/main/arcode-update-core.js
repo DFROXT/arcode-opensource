@@ -28,7 +28,7 @@ export function compareVersions(a, b) {
   const right = parseVersion(b)
   if (!left || !right) return String(a ?? '').localeCompare(String(b ?? ''))
   // Release tags carry the app version as their numeric core plus a channel
-  // suffix (v2027.2.21.21-v2-beta); installed app.getVersion() is the plain
+  // suffix (v2027.2.28.1-v2-beta); installed app.getVersion() is the plain
   // numeric version. Compare the core only so the suffix never skews order.
   const length = Math.max(left.nums.length, right.nums.length)
   for (let i = 0; i < length; i++) {
