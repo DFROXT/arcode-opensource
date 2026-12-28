@@ -19,13 +19,14 @@ import {
   DiscordRpc,
   composeActivity,
   normalizeClientId,
+  normalizeUser,
 } from './arcode-discord-ipc.js'
 
 const CONFIG_FILE = 'arcode-discord-presence.json'
 const CONFIG_VERSION = 1
 
 let started = false
-let config = { ...DEFAULT_ACTIVITY_CONFIG }
+let config = { ...DEFAULT_ACTIVITY_CONFIG, lastUser: null }
 let rendererActivity = null
 let rpc = null
 let lastStatusJson = ''
@@ -51,10 +52,11 @@ function loadConfig() {
         inviteButton: raw.inviteButton !== false,
         largeImage: typeof raw.largeImage === 'string' ? raw.largeImage.slice(0, 64) : DEFAULT_ACTIVITY_CONFIG.largeImage,
         largeText: typeof raw.largeText === 'string' ? raw.largeText.slice(0, 64) : DEFAULT_ACTIVITY_CONFIG.largeText,
+        lastUser: normalizeUser(raw.lastUser),
       }
     }
   } catch {
-    config = { ...DEFAULT_ACTIVITY_CONFIG }
+    config = { ...DEFAULT_ACTIVITY_CONFIG, lastUser: null }
   }
   const envId = normalizeClientId(process.env.ARCODE_DISCORD_CLIENT_ID || '')
   if (!config.clientId && envId) config.clientId = envId
@@ -82,17 +84,22 @@ function activityForCurrentState() {
 const startStamp = Date.now()
 
 function statusPayload() {
-  const rpcStatus = rpc ? rpc.status() : { connected: false, connecting: false, lastError: '' }
+  const rpcStatus = rpc ? rpc.status() : { connected: false, connecting: false, lastError: '', user: null }
   const activity = activityForCurrentState()
   const configured = normalizeClientId(config.clientId) !== ''
   let lastError = rpcStatus.lastError || ''
   if (config.enabled && !configured) lastError = 'Add a Discord Application ID'
+  // Discord hands the signed-in account over in the READY event; keep the
+  // last one on disk so the id shows immediately on the next launch too.
+  const user = rpcStatus.user || config.lastUser || null
   return {
     enabled: config.enabled,
     clientId: config.clientId,
     configured,
     connected: !!rpcStatus.connected,
     connecting: !!rpcStatus.connecting,
+    user,
+    discordId: user ? user.id : '',
     activity,
     details: activity ? activity.details : '',
     state: activity ? activity.state : '',
@@ -144,8 +151,14 @@ export function startDiscordPresence() {
   if (started) return
   started = true
   loadConfig()
-  rpc = new DiscordRpc()
-  rpc.on('status', () => emitStatus())
+  rpc = new DiscordRpc({ user: config.lastUser })
+  rpc.on('status', (rpcStatus) => {
+    if (rpcStatus && rpcStatus.user && JSON.stringify(rpcStatus.user) !== JSON.stringify(config.lastUser)) {
+      config.lastUser = rpcStatus.user
+      saveConfig()
+    }
+    emitStatus()
+  })
   const channels = ['arcode:discord-status', 'arcode:discord-config', 'arcode:discord-activity', 'arcode:discord-open-invite', 'arcode:discord-open-portal']
   for (const channel of channels) {
     try {

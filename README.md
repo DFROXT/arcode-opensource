@@ -84,7 +84,7 @@ The **Community** button in the bottom-left toolbar opens the in-app panel with
 the Discord server invite, developer profile and links:
 
 - Discord: [discord.gg/b3dtm7jNN](https://discord.gg/b3dtm7jNN)
-- X / Twitter: [@mayankbhaskarr](https://x.com/mayankbhaskarr)
+- X / Twitter: [@mayankbhaskarrr](https://x.com/mayankbhaskarrr)
 - YouTube: [@mayankforge](https://www.youtube.com/@mayankforge)
 - Telegram: [@ExploitArc](https://t.me/ExploitArc)
 - GitHub: [e2sy/arcode-opensource](https://github.com/e2sy/arcode-opensource)
@@ -102,6 +102,11 @@ Settings, or Browsing Arcode — with a **Join the Discord** button pointing at
   `arcode-discord-presence.js`): talks `discord-ipc-0..9` directly on Windows
   and Linux (including snap/flatpak paths), with heartbeat, dedupe, reconnect
   and a clean clear on quit. No webhook, no external RPC package.
+- When Discord connects, Arcode auto-fetches the signed-in account from the
+  Discord IPC `READY` payload and shows an identity card right under the
+  toggle — avatar, display name, `Discord ID <snowflake>` and a **Copy ID**
+  button. The last known account is persisted in the config as `lastUser`
+  and restored on launch before Discord reconnects.
 - Config is stored in `userData/arcode-discord-presence.json`; the toggle,
   status dot and ID field live in the same panel.
 - Covered by `scripts/test-discord-presence.mjs` (codec, pipe discovery,
@@ -232,7 +237,7 @@ Grab the latest from **[Releases](https://github.com/e2sy/arcode-opensource/rele
 | File | Size | Use it for |
 | --- | --- | --- |
 | `arcode-opensource-setup.exe` | 289 MB | Per-user installer — Start-menu entry, uninstaller, no admin |
-| `arcode-opensource-2027.2.28.2-v2-beta-win-x64.zip` | 392 MB | Portable tree — run from a folder or USB stick |
+| `arcode-opensource-2027.2.28.3-v2-beta-win-x64.zip` | 392 MB | Portable tree — run from a folder or USB stick |
 | `SHA256SUMS.txt` | 213 B | Verify the download before you run it |
 
 The current release binaries are unsigned, so SmartScreen may show a

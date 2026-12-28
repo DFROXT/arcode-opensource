@@ -20,6 +20,7 @@ import {
   decodeFrames,
   encodeFrame,
   normalizeClientId,
+  normalizeUser,
 } from '../src/desktop/out/main/arcode-discord-ipc.js'
 
 const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
@@ -43,6 +44,17 @@ check('normalizeClientId strips punctuation', normalizeClientId(' 1234-5678-9012
 check('normalizeClientId rejects short input', normalizeClientId('12345') === '')
 check('normalizeClientId rejects text', normalizeClientId('not-an-id') === '')
 check('normalizeClientId accepts snowflake', normalizeClientId('1234567890123456789') === '1234567890123456789')
+
+const parsedUser = normalizeUser({ id: '123456789012345678', username: 'exploit', global_name: 'EXPLOIT', avatar: 'a_abc123', discriminator: '0' })
+check('normalizeUser parses READY user', parsedUser?.id === '123456789012345678' && parsedUser.displayName === 'EXPLOIT' && parsedUser.username === 'exploit')
+check('normalizeUser builds avatar url', parsedUser?.avatarUrl === 'https://cdn.discordapp.com/avatars/123456789012345678/a_abc123.gif?size=128')
+const legacyUser = normalizeUser({ id: '223456789012345678', username: 'olduser', discriminator: '0420' })
+check('normalizeUser handles legacy tag', legacyUser?.tag === 'olduser#0420' && legacyUser.displayName === 'olduser#0420')
+check('normalizeUser rejects missing id', normalizeUser({ username: 'nope' }) === null && normalizeUser(null) === null)
+const noAvatar = normalizeUser({ id: '323456789012345678', username: 'plain' })
+check('normalizeUser falls back to username+id', noAvatar?.displayName === 'plain' && noAvatar.avatarUrl === '')
+const noName = normalizeUser({ id: '423456789012345678' })
+check('normalizeUser falls back to id suffix', noName?.displayName === 'user-5678')
 
 const winPipes = candidatePipes({ platform: 'win32' })
 check('Windows pipe list covers 0..9', winPipes.length === 10 && winPipes[0] === '\\\\.\\pipe\\discord-ipc-0' && winPipes[9] === '\\\\.\\pipe\\discord-ipc-9')
@@ -106,7 +118,7 @@ const srv = net.createServer((socket) => {
     for (const f of frames) {
       server.frames.push(f)
       if (f.op === OP_HANDSHAKE && f.data && f.data.v === 1) {
-        const ready = encodeFrame(OP_FRAME, { evt: 'READY', data: { v: 1, user: { id: '1', username: 'test' } } })
+        const ready = encodeFrame(OP_FRAME, { evt: 'READY', data: { v: 1, user: { id: '123456789012345678', username: 'exploit', global_name: 'EXPLOIT', avatar: 'abc123', discriminator: '0' } } })
         socket.write(ready.subarray(0, 4))
         socket.write(ready.subarray(4))
       }
@@ -132,6 +144,11 @@ const isConnected = await waitFor(() => rpc.status().connected)
 check('rpc connects and completes READY handshake', isConnected)
 const hs = server.frames.find((f) => f.op === OP_HANDSHAKE)
 check('handshake frame has v1 + client id', hs?.data?.v === 1 && hs?.data?.client_id === '123456789012345678')
+const fetchedUser = rpc.status().user
+check('READY user is auto-fetched into status', fetchedUser?.id === '123456789012345678' && fetchedUser?.displayName === 'EXPLOIT')
+check('READY user carries avatar url', fetchedUser?.avatarUrl === 'https://cdn.discordapp.com/avatars/123456789012345678/abc123.png?size=128')
+const userStatus = statuses.find((st) => st.user && st.user.id === '123456789012345678')
+check('status event carries fetched user', !!userStatus)
 
 const liveActivity = composeActivity({
   config: { ...DEFAULT_ACTIVITY_CONFIG, enabled: true },
@@ -194,6 +211,9 @@ check('presence registers IPC channels', ['arcode:discord-status', 'arcode:disco
 check('presence broadcasts status event', presence.includes('arcode:discord-status-changed'))
 check('preload exposes discord bridge under arcode namespace', ['discordStatus', 'discordConfig', 'discordActivity', 'discordOpenInvite', 'discordOpenPortal', 'onDiscordStatus'].every((n) => preload.includes(n)))
 check('toolbar renders Discord Activity section', toolbar.includes('Show my activity in Discord') && toolbar.includes('id="acd-rpc-client"') && toolbar.includes('id="acd-rpc-toggle"'))
+check('toolbar shows auto-fetched Discord user card', toolbar.includes('id="acd-rpc-user"') && toolbar.includes('id="acd-rpc-uname"') && toolbar.includes('id="acd-rpc-uid"') && toolbar.includes('Discord ID ') && toolbar.includes('Copy ID'))
+check('presence status exposes fetched user + discordId', presence.includes('discordId:') && presence.includes('rpcStatus.user') && presence.includes('lastUser'))
+check('presence persists last user across launches', presence.includes('lastUser: normalizeUser(raw.lastUser)') && presence.includes('config.lastUser = rpcStatus.user'))
 check('toolbar reports activity via preload', toolbar.includes('discordActivity') && toolbar.includes('discordConfig') && toolbar.includes('detectActivity'))
 check('invite link is the Arcode Discord', toolbar.includes('https://discord.gg/b3dtm7jNN') && ipcSrc.includes(DISCORD_INVITE))
 check('ipc talks discord-ipc pipe', ipcSrc.includes('discord-ipc-') && ipcSrc.includes('SET_ACTIVITY') && ipcSrc.includes('OP_HANDSHAKE'))

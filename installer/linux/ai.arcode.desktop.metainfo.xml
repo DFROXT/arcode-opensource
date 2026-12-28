@@ -37,7 +37,7 @@
   <content_rating type="oars-1.1" />
 
   <releases>
-    <release version="2027.2.28.2" date="2026-12-28" type="stable">
+    <release version="2027.2.28.3" date="2026-12-28" type="stable">
       <description>
         <p>Linux x64 build: WARP identity rotation fix, persistent SSE hub for chat, auto-update from GitHub.</p>
       </description>

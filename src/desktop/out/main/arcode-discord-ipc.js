@@ -107,6 +107,24 @@ export function clipField(value, fallback = '') {
   return chosen.slice(0, MAX_FIELD)
 }
 
+// Discord returns the local account in the READY event (data.user), so the
+// user's Discord identity is auto-detected without OAuth or any token read.
+export function normalizeUser(raw) {
+  if (!raw || typeof raw !== 'object') return null
+  const id = normalizeClientId(raw.id)
+  if (!id) return null
+  const username = typeof raw.username === 'string' ? raw.username.slice(0, 64) : ''
+  const globalName = typeof raw.global_name === 'string' ? raw.global_name.slice(0, 64) : ''
+  const discriminator = raw.discriminator !== undefined && raw.discriminator !== null ? String(raw.discriminator).slice(0, 8) : ''
+  const avatar = typeof raw.avatar === 'string' ? raw.avatar.slice(0, 128) : ''
+  const legacyTag = username && discriminator && discriminator !== '0' ? `${username}#${discriminator}` : username
+  const displayName = globalName || legacyTag || `user-${id.slice(-4)}`
+  const avatarUrl = avatar
+    ? `https://cdn.discordapp.com/avatars/${id}/${avatar}.${avatar.startsWith('a_') ? 'gif' : 'png'}?size=128`
+    : ''
+  return { id, username, globalName, discriminator, avatar, tag: legacyTag, displayName, avatarUrl }
+}
+
 export function composeActivity(options = {}) {
   const config = { ...DEFAULT_ACTIVITY_CONFIG, ...(options.config || {}) }
   if (config.enabled === false) return null
@@ -172,6 +190,7 @@ export class DiscordRpc extends EventEmitter {
     this.openPipe = options.openPipe ?? ((pipePath, timeoutMs) => openPipePath(pipePath, timeoutMs))
 
     this.config = { enabled: false, clientId: '' }
+    this.user = options.user ? normalizeUser(options.user) : null
     this.activity = null
     this.sock = null
     this.connecting = false
@@ -200,6 +219,7 @@ export class DiscordRpc extends EventEmitter {
       connecting: this.connecting,
       lastError: this.lastError,
       clientId: this.clientIdInUse,
+      user: this.user,
       sentAt: this.lastSentAt,
     }
   }
@@ -393,6 +413,8 @@ export class DiscordRpc extends EventEmitter {
     if (data.evt === 'READY') {
       this.connected = true
       this.lastError = ''
+      const readyUser = normalizeUser(data.data && data.data.user)
+      if (readyUser) this.user = readyUser
       if (this.handshakeTimer) {
         clearTimeout(this.handshakeTimer)
         this.handshakeTimer = null

@@ -3,6 +3,31 @@
 All notable changes to Arcode are documented here. Versions follow the
 application's own version scheme (see `app/VERSION`).
 
+  - Community panel X / Twitter link corrected to https://x.com/mayankbhaskarrr.
+
+## [2027.2.28.3-v2-beta] - 2026-12-28
+
+### Added
+
+- **Auto-fetched Discord identity in the Activity panel.** When the Discord
+  IPC connection completes its `READY` handshake, the bridge reads the
+  signed-in account from the `READY` payload (`data.user`) and surfaces it
+  immediately — no OAuth, no token read, no manual entry.
+  - `normalizeUser()` in `arcode-discord-ipc.js` builds id, username,
+    global display name, legacy tag, avatar and CDN avatar URL
+    (`.gif` for animated `a_` hashes, `.png` otherwise).
+  - `statusPayload()` now carries `user`, `discordId`, and the READY user is
+    persisted as `lastUser` in `userData/arcode-discord-presence.json` so the
+    id shows on launch before Discord reconnects.
+  - Community panel Discord Activity section adds a user card under the
+    toggle: avatar, display name, `Discord ID <snowflake>`, and a **Copy ID**
+    button; the connected status line reads `Connected as <name>`.
+  - Freshly returned id stays visible when the connection drops or activity
+    is toggled off, because it comes from the persisted `lastUser` fallback.
+  - `scripts/test-discord-presence.mjs`: normalizeUser cases (modern, legacy
+    tag, no avatar, id-only fallback) plus READY user assertions over the fake
+    discord-ipc server.
+
 ## [2027.2.28.2-v2-beta] - 2026-12-28
 
 ### Added

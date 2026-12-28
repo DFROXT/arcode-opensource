@@ -232,6 +232,30 @@
       border: 0; background: none; padding: 0; color: #a5b4fc; font: inherit; font-size: 10px;
       cursor: pointer; text-decoration: underline; text-underline-offset: 2px;
     }
+    .acd-rpc-user {
+      display: flex; align-items: center; gap: 8px; padding: 6px 8px;
+      border-radius: 8px; background: rgba(88,101,242,.12); border: 1px solid rgba(88,101,242,.28);
+    }
+    .acd-rpc-user[hidden] { display: none; }
+    .acd-rpc-user img {
+      flex: 0 0 26px; width: 26px; height: 26px; border-radius: 50%;
+      object-fit: cover; background: #5865F2;
+    }
+    .acd-rpc-user-copy { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; }
+    .acd-rpc-user-copy b {
+      font-size: 11.5px; font-weight: 700; color: #f1effc;
+      overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+    }
+    .acd-rpc-user-copy small {
+      font-size: 10px; color: #a5b4fc;
+      font-family: ui-monospace, Consolas, monospace; user-select: all;
+    }
+    .acd-rpc-copyid {
+      flex: 0 0 auto; border: 0; background: rgba(255,255,255,.08); color: #cfcde8;
+      border-radius: 6px; font: inherit; font-size: 9.5px; font-weight: 700;
+      padding: 3px 6px; cursor: pointer;
+    }
+    .acd-rpc-copyid:hover { background: rgba(255,255,255,.18); }
     @media (prefers-reduced-motion: reduce) { #acd-panel.open { animation: none; } }
 
     /* GitHub auto-update button — animated pride stripes */
@@ -756,7 +780,7 @@
     avatar: "https://github.com/e2sy.png?size=160",
     links: [
       { key: "yt", label: "YouTube", sub: "@mayankforge", url: "https://www.youtube.com/@mayankforge" },
-      { key: "x", label: "X / Twitter", sub: "@mayankbhaskarr", url: "https://x.com/mayankbhaskarr" },
+      { key: "x", label: "X / Twitter", sub: "@mayankbhaskarrr", url: "https://x.com/mayankbhaskarrr" },
       { key: "tg", label: "Telegram", sub: "@ExploitArc", url: "https://t.me/ExploitArc" },
       { key: "gh", label: "GitHub", sub: "e2sy/arcode-opensource", url: "https://github.com/e2sy/arcode-opensource" },
     ],
@@ -839,6 +863,11 @@
         '<span class="acd-rpc-dot" id="acd-rpc-dot" aria-hidden="true"></span>' +
         '<div class="acd-rpc-copy"><b>Show my activity in Discord</b><small id="acd-rpc-status">Checking\u2026</small></div>' +
         '<button type="button" class="acd-switch" id="acd-rpc-toggle" aria-pressed="false" aria-label="Show my Arcode activity in Discord"></button>' +
+      '</div>' +
+      '<div class="acd-rpc-user" id="acd-rpc-user" hidden>' +
+        '<img id="acd-rpc-avatar" alt="" decoding="async" referrerpolicy="no-referrer" />' +
+        '<div class="acd-rpc-user-copy"><b id="acd-rpc-uname"></b><small id="acd-rpc-uid"></small></div>' +
+        '<button type="button" class="acd-rpc-copyid" id="acd-rpc-copyid" title="Copy Discord user ID">Copy ID</button>' +
       '</div>' +
       '<div class="acd-rpc-idrow">' +
         '<input type="text" id="acd-rpc-client" inputmode="numeric" autocomplete="off" spellcheck="false" placeholder="Discord Application ID" aria-label="Discord Application ID" />' +
@@ -932,8 +961,37 @@
     client: document.getElementById("acd-rpc-client"),
     save: document.getElementById("acd-rpc-save"),
     portal: document.getElementById("acd-rpc-portal"),
+    user: document.getElementById("acd-rpc-user"),
+    avatar: document.getElementById("acd-rpc-avatar"),
+    uname: document.getElementById("acd-rpc-uname"),
+    uid: document.getElementById("acd-rpc-uid"),
+    copyid: document.getElementById("acd-rpc-copyid"),
   };
-  let rpcState = { enabled: true, configured: false, connected: false, clientId: "", lastError: "" };
+  let rpcState = { enabled: true, configured: false, connected: false, clientId: "", lastError: "", user: null, discordId: "" };
+  rpcEls.avatar.addEventListener("error", () => { rpcEls.avatar.style.display = "none"; });
+
+  function renderRpcUser() {
+    const u = rpcState.user;
+    // The main process auto-fetches the signed-in Discord account from the
+    // READY event, so the id appears as soon as Discord is connected.
+    if (u && u.id) {
+      rpcEls.user.hidden = false;
+      rpcEls.uname.textContent = u.displayName || u.username || u.tag || ("user-" + String(u.id).slice(-4));
+      rpcEls.uid.textContent = "Discord ID " + u.id;
+      const src = u.avatarUrl || "";
+      if (src) {
+        if (rpcEls.avatar.getAttribute("src") !== src) {
+          rpcEls.avatar.style.display = "";
+          rpcEls.avatar.src = src;
+        }
+      } else {
+        rpcEls.avatar.removeAttribute("src");
+        rpcEls.avatar.style.display = "none";
+      }
+    } else {
+      rpcEls.user.hidden = true;
+    }
+  }
 
   function renderRpc(next) {
     if (next && typeof next === "object") rpcState = Object.assign({}, rpcState, next);
@@ -942,11 +1000,13 @@
     if (document.activeElement !== rpcEls.client && rpcEls.client.value !== (rpcState.clientId || "")) {
       rpcEls.client.value = rpcState.clientId || "";
     }
+    renderRpcUser();
     let text = "Off";
     let cls = "";
     if (enabled) {
       if (rpcState.connected) {
-        text = "Connected \u2014 friends see your activity";
+        const who = rpcState.user && rpcState.user.displayName ? " as " + rpcState.user.displayName : "";
+        text = "Connected" + who + " \u2014 friends see your activity";
         cls = "on";
       } else if (!rpcState.configured) {
         text = "Paste your Discord Application ID below";
@@ -959,6 +1019,17 @@
     rpcEls.dot.className = "acd-rpc-dot" + (cls ? " " + cls : "");
     rpcEls.status.textContent = text;
   }
+
+  rpcEls.copyid.addEventListener("click", async () => {
+    const id = (rpcState.user && rpcState.user.id) || rpcState.discordId || "";
+    if (!id) return;
+    try {
+      await navigator.clipboard.writeText(id);
+      showToast("Copied Discord ID " + id, 3000);
+    } catch {
+      showToast("Discord ID: " + id, 6000);
+    }
+  });
 
   async function refreshRpc() {
     const statusFn = updateApi("discordStatus");

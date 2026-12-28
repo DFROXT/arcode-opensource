@@ -204,11 +204,11 @@ if ((Test-Path $discordIpcSrc) -and (Test-Path $discordPresSrc)) {
     $discordPresText = [System.IO.File]::ReadAllText($discordPresSrc)
     $discordToolbarText = [System.IO.File]::ReadAllText((Join-Path $Root 'src\desktop\out\renderer\infinite-toolbar.js'))
     $discordPreloadText = [System.IO.File]::ReadAllText((Join-Path $Root 'src\desktop\out\preload\index.cjs'))
-    $discordIpcMarkers = @('discord-ipc-', 'SET_ACTIVITY', 'OP_HANDSHAKE', 'OP_PING', 'encodeFrame', 'decodeFrames')
+    $discordIpcMarkers = @('discord-ipc-', 'SET_ACTIVITY', 'OP_HANDSHAKE', 'OP_PING', 'encodeFrame', 'decodeFrames', 'normalizeUser', 'avatarUrl')
     $missingIpc = @($discordIpcMarkers | Where-Object { -not $discordIpcText.Contains($_) })
     if ($missingIpc.Count -eq 0) { Pass 'discord IPC client carries handshake, frames, ping' }
     else { Fail ('discord IPC client missing: ' + ($missingIpc -join ', ')) }
-    $discordPresMarkers = @('arcode:discord-status', 'arcode:discord-config', 'arcode:discord-activity', 'arcode:discord-open-invite', 'arcode:discord-open-portal', 'arcode:discord-status-changed', 'DISCORD_INVITE')
+    $discordPresMarkers = @('arcode:discord-status', 'arcode:discord-config', 'arcode:discord-activity', 'arcode:discord-open-invite', 'arcode:discord-open-portal', 'arcode:discord-status-changed', 'DISCORD_INVITE', 'discordId:', 'lastUser')
     $missingPres = @($discordPresMarkers | Where-Object { -not $discordPresText.Contains($_) })
     if ($missingPres.Count -eq 0) { Pass 'discord presence registers IPC channels + invite' }
     else { Fail ('discord presence missing: ' + ($missingPres -join ', ')) }
@@ -217,6 +217,12 @@ if ((Test-Path $discordIpcSrc) -and (Test-Path $discordPresSrc)) {
     if ($discordToolbarText.Contains('Show my activity in Discord') -and $discordToolbarText.Contains('acd-rpc-client') -and $discordToolbarText.Contains('discordActivity')) {
         Pass 'toolbar carries Discord Activity controls + activity reporter'
     } else { Fail 'toolbar missing Discord Activity controls' }
+    if ($discordToolbarText.Contains('acd-rpc-user') -and $discordToolbarText.Contains('acd-rpc-uid') -and $discordToolbarText.Contains('Copy ID') -and $discordToolbarText.Contains('Discord ID ')) {
+        Pass 'toolbar auto-fetches + shows Discord user card'
+    } else { Fail 'toolbar missing Discord user card' }
+    if ($discordToolbarText.Contains('https://x.com/mayankbhaskarrr') -and $discordToolbarText.Contains('@mayankbhaskarrr')) {
+        Pass 'community X link points at @mayankbhaskarrr'
+    } else { Fail 'community X link is stale' }
     if ($discordPreloadText.Contains('discordStatus') -and $discordPreloadText.Contains('onDiscordStatus') -and $discordPreloadText.Contains('arcode:discord-status-changed')) {
         Pass 'preload exposes Discord bridge under arcode namespace'
     } else { Fail 'preload missing Discord bridge' }
