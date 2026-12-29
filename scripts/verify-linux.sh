@@ -257,6 +257,24 @@ if [ -n "$app" ]; then
         else
             fail 'egress bridge missing or unmarked: desktop-pkg/resources/egress-bridge.mjs'
         fi
+        helper_file=$app/desktop-pkg/resources/freebuff-auth.mjs
+        if [ -f "$helper_file" ] && grep -q 'arcode-open-source: Freebuff device login' "$helper_file"; then
+            pass 'Freebuff login helper staged beside the bridge'
+        else
+            fail 'Freebuff login helper missing: desktop-pkg/resources/freebuff-auth.mjs'
+        fi
+        qoder_helper=$app/desktop-pkg/resources/qoder-auth.mjs
+        if [ -f "$qoder_helper" ] && grep -q 'arcode-open-source: Qoder device login' "$qoder_helper"; then
+            pass 'Qoder login helper staged beside the bridge'
+        else
+            fail 'Qoder login helper missing: desktop-pkg/resources/qoder-auth.mjs'
+        fi
+        qoder_protocol=$app/desktop-pkg/resources/qoder-protocol.mjs
+        if [ -f "$qoder_protocol" ] && grep -q 'arcode-open-source: vendored Qoder protocol plugin' "$qoder_protocol"; then
+            pass 'Qoder protocol plugin staged beside the bridge'
+        else
+            fail 'Qoder protocol plugin missing: desktop-pkg/resources/qoder-protocol.mjs'
+        fi
     fi
 
     section 'Source parity'

@@ -36,6 +36,8 @@ import crypto from 'node:crypto'
 import zlib from 'node:zlib'
 import { spawn } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
+import { createFreebuffService } from './freebuff-auth.mjs'
+import { createQoderService } from './qoder-auth.mjs'
 
 // Prevent EPIPE writes (e.g. renderer closing SSE) from crashing the bridge
 process.stderr.on('error', () => {})
@@ -1708,8 +1710,8 @@ function recordRotation(state, config, result, method, fromIp) {
 function ensureBridgeRoutes(req) {
   const url = new URL(req.url, 'http://127.0.0.1')
   const pathname = url.pathname
-  if (/^\/_(arcodeapp|olliecode)\/(?:egress|usage|abliterated)(?:\/|$)/.test(pathname)) {
-    return pathname.replace(/^\/_(?:arcodeapp|olliecode)(?=\/(?:egress|usage|abliterated))/, '')
+  if (/^\/_(arcodeapp|olliecode)\/(?:egress|usage|abliterated|freebuff|qoder|reset-limits)(?:\/|$)/.test(pathname)) {
+    return pathname.replace(/^\/_(?:arcodeapp|olliecode)(?=\/(?:egress|usage|abliterated|freebuff|qoder|reset-limits))/, '')
   }
   if (/^\/egress(?:\/|$)/.test(pathname)) {
     return pathname
@@ -3616,7 +3618,13 @@ export async function main(argv = process.argv.slice(2)) {
   if (!runtime.noLock) {
     lock = await claimBridgeLock(stateFile)
     if (lock.reuse) {
-      console.log(`${BRIDGE_MARKER} listening on ${lock.reuse.url} (reused pid ${lock.reuse.pid})`)
+      const line = `${BRIDGE_MARKER} listening on ${lock.reuse.url} (reused pid ${lock.reuse.pid})\n`
+      // Flush stdout before exiting: the service shim reads the marker from
+      // the pipe to adopt the running bridge, and process.exit() can drop a
+      // queued async pipe write.
+      await new Promise((resolve) => {
+        try { process.stdout.write(line, resolve) } catch { resolve() }
+      })
       process.exit(0)
     }
   } else {
@@ -3700,11 +3708,13 @@ export async function main(argv = process.argv.slice(2)) {
   const caps = await refreshCapabilities(capabilities(root), root)
   const isUpstreamMode = runtime.activeProfile.mode === 'upstream'
   let proc = null
+  let engineOpts = null
+  let relay = null
   let upstreamUrl = runtime.activeProfile.upstream
   let upstreamAuth = null
   if (!isUpstreamMode) {
-    const relay = await ensureEngineRelay(() => activeEgressProxyUrl(config, caps))
-    const engineOpts = { ...opts, engine: runtime.activeProfile.engine ?? opts.engine, engineArgs: runtime.activeProfile.engineArgs }
+    relay = await ensureEngineRelay(() => activeEgressProxyUrl(config, caps))
+    engineOpts = { ...opts, engine: runtime.activeProfile.engine ?? opts.engine, engineArgs: runtime.activeProfile.engineArgs }
     proc = startEngine(engineOpts, relay.url)
     let engineInfo
     try {
@@ -3735,6 +3745,89 @@ export async function main(argv = process.argv.slice(2)) {
     }
   }
   persist()
+
+  let bridgeBaseUrl = ''
+  let freebuffProviderBase = ''
+  let qoderProviderBase = ''
+  let engineRestartTimer = null
+  let engineRestartPromise = null
+  let engineRestartReason = ''
+  let stopping = false
+  const watchEngine = (engineProc) => {
+    engineProc?.child?.once('exit', () => {
+      if (stopping || engineProc.expectedExit) return
+      if (proc?.child !== engineProc.child) return
+      server.close()
+      if (lock.lockFile) releaseBridgeLock(lock.lockFile)
+      process.exit(0)
+    })
+  }
+  const scheduleEngineRestart = (reason) => {
+    if (isUpstreamMode || !proc) return
+    engineRestartReason = reason || engineRestartReason || 'provider config change'
+    if (engineRestartTimer) clearTimeout(engineRestartTimer)
+    engineRestartTimer = setTimeout(async () => {
+      engineRestartTimer = null
+      if (engineRestartPromise) {
+        scheduleEngineRestart(engineRestartReason)
+        return
+      }
+      const reasonText = engineRestartReason || 'provider config change'
+      engineRestartReason = ''
+      // Hold new engine requests until the replacement is listening so they
+      // are not answered by the shutting-down engine with 503.
+      let releaseRestart
+      engineRestartPromise = new Promise((resolve) => { releaseRestart = resolve })
+      try {
+        const oldProc = proc
+        if (oldProc) {
+          oldProc.expectedExit = true
+          oldProc.child.kill('SIGTERM')
+        }
+        proc = startEngine(engineOpts, relay?.url)
+        watchEngine(proc)
+        const info = await waitEngineUrl(proc)
+        upstreamUrl = info.url
+        upstreamAuth = engineBasicAuth(info.password)
+        console.error(`[egress-bridge] engine restarted to load ${reasonText}`)
+      } catch (err) {
+        console.error(`[egress-bridge] engine restart failed: ${err.message}`)
+      } finally {
+        engineRestartPromise = null
+        releaseRestart?.()
+      }
+    }, 500)
+  }
+  const freebuffProxyPort = Number(process.env.ARCODE_FREEBUFF_PROXY_PORT) || 43189
+  const freebuffProxyServer = http.createServer((req, res) => {
+    res.on('error', () => {})
+    freebuff.handleProxy(req, res).catch((err) => {
+      if (!res.headersSent) sendJson(res, 500, { error: { message: err.message, type: 'server_error' } })
+      else { try { res.end() } catch {} }
+    })
+  })
+  const freebuff = createFreebuffService({
+    stateDir: path.dirname(stateFile),
+    log: (msg) => console.error(`[freebuff] ${msg}`),
+    onProviderUpdate: () => scheduleEngineRestart('Freebuff provider'),
+  })
+  await freebuff.load()
+
+  const qoderProxyPort = Number(process.env.ARCODE_QODER_PROXY_PORT) || 43190
+  const qoderProxyServer = http.createServer((req, res) => {
+    res.on('error', () => {})
+    qoder.handleProxy(req, res).catch((err) => {
+      if (!res.headersSent) sendJson(res, 500, { error: { message: err.message, type: 'server_error' } })
+      else { try { res.end() } catch {} }
+    })
+  })
+  const qoder = createQoderService({
+    stateDir: path.dirname(stateFile),
+    log: (msg) => console.error(`[qoder] ${msg}`),
+    providerBase: () => qoderProviderBase || bridgeBaseUrl,
+    onProviderUpdate: () => scheduleEngineRestart('Qoder provider'),
+  })
+  await qoder.load()
 
   const handleEgress = async (req, res, route, body) => {
     try {
@@ -4016,6 +4109,43 @@ export async function main(argv = process.argv.slice(2)) {
           })
           return
         }
+        // Fork-only account routes. The stock engine has no implementation and
+        // answers these paths with its HTML SPA shell (or an empty body), which
+        // crashes the renderer's response.json() calls. Answer in JSON instead.
+        case '/freebuff': {
+          sendJson(res, 200, await freebuff.info())
+          return
+        }
+        case '/freebuff/start': {
+          sendJson(res, 200, await freebuff.start())
+          return
+        }
+        case '/freebuff/status': {
+          sendJson(res, 200, await freebuff.status(freebuffProviderBase || bridgeBaseUrl))
+          return
+        }
+        case '/freebuff/logout': {
+          sendJson(res, 200, await freebuff.logout())
+          return
+        }
+        case '/qoder': {
+          let refresh = false
+          try { refresh = new URL(req.url, 'http://127.0.0.1').searchParams.get('refresh') === '1' } catch {}
+          sendJson(res, 200, await qoder.info({ refresh }))
+          return
+        }
+        case '/qoder/usage': {
+          let refresh = false
+          try { refresh = new URL(req.url, 'http://127.0.0.1').searchParams.get('refresh') === '1' } catch {}
+          sendJson(res, 200, { ok: true, usage: await qoder.usage({ refresh }) })
+          return
+        }
+        case '/reset-limits': {
+          usageLedger = defaultLedger(usageDayKey(Date.now(), config.usage.resetHour))
+          await flushUsage()
+          sendJson(res, 200, { ok: true, mode: 'local', usage: usageSummary(config, usageLedger) })
+          return
+        }
         default:
           sendJson(res, 404, { error: `Unknown egress route: ${route}` })
       }
@@ -4078,6 +4208,81 @@ export async function main(argv = process.argv.slice(2)) {
       return
     }
 
+    // Fork-only Qoder integration/credential routes. The stock engine knows
+    // none of these and would answer with an HTML shell or 404.
+    if (pathname === '/api/integration/qoder' && req.method === 'GET') {
+      qoder.integration(compatDirectory(parsedReqUrl))
+        .then((body) => {
+          if (!res.headersSent) sendJson(res, 200, body)
+        })
+        .catch((err) => {
+          if (!res.headersSent) sendJson(res, 500, { error: err.message })
+        })
+      return
+    }
+    if (pathname === '/api/integration/qoder/connect/external' && req.method === 'POST') {
+      readBodyBuffer(
+        req,
+        MAX_EGRESS_REQUEST_BYTES,
+        () => {
+          qoder.start()
+            .then((result) => {
+              if (res.headersSent) return
+              if (result?.ok === false) sendJson(res, 500, result)
+              else sendJson(res, 200, result ?? { ok: true })
+            })
+            .catch((err) => {
+              if (!res.headersSent) sendJson(res, 500, { ok: false, error: err.message })
+            })
+        },
+        () => {
+          if (!res.headersSent) sendJson(res, 413, { error: 'request body too large' })
+        },
+      )
+      return
+    }
+    const qoderCredentialMatch = /^\/api\/credential\/([^/]+)$/.exec(pathname)
+    if (qoderCredentialMatch && req.method === 'DELETE') {
+      let credentialId = qoderCredentialMatch[1]
+      try { credentialId = decodeURIComponent(credentialId) } catch {}
+      if (credentialId === 'qoder' || credentialId === 'qoder-cli') {
+        qoder.logout()
+          .then(() => {
+            if (res.headersSent) return
+            res.writeHead(204, {
+              'cache-control': 'no-store',
+              'access-control-allow-origin': '*',
+            })
+            res.end()
+          })
+          .catch((err) => {
+            if (!res.headersSent) sendJson(res, 500, { ok: false, error: err.message })
+          })
+        return
+      }
+    }
+
+    // Local OpenAI-compatible Qoder model proxy used by the registered
+    // `qoder` provider in opencode.json when the stable proxy port is not
+    // available.
+    if (pathname.startsWith('/qoder/v1/')) {
+      qoder.handleProxy(req, res).catch((err) => {
+        if (!res.headersSent) sendJson(res, 500, { error: { message: err.message, type: 'server_error' } })
+        else { try { res.end() } catch {} }
+      })
+      return
+    }
+
+    // Local OpenAI-compatible Freebuff model proxy used by the registered
+    // `freebuff` provider in opencode.json.
+    if (pathname.startsWith('/freebuff/v1/')) {
+      freebuff.handleProxy(req, res).catch((err) => {
+        if (!res.headersSent) sendJson(res, 500, { error: { message: err.message, type: 'server_error' } })
+        else { try { res.end() } catch {} }
+      })
+      return
+    }
+
     if (route) {
       readBodyBuffer(
         req,
@@ -4094,6 +4299,15 @@ export async function main(argv = process.argv.slice(2)) {
           if (!res.headersSent) sendJson(res, 413, { error: 'request body too large', code: 'usage_body_limit', maxBytes: MAX_EGRESS_REQUEST_BYTES })
         },
       )
+      return
+    }
+
+    // Any other /_arcodeapp/* or /_olliecode/* path is a fork-only API route.
+    // Proxying it to the stock engine returns text/html (or an empty body),
+    // so renderer calls to response.json() fail with "Unexpected token '<'"
+    // or "Unexpected end of JSON input". Never let those reach the renderer.
+    if (/^\/_(?:arcodeapp|olliecode)\//.test(pathname)) {
+      sendJson(res, 404, { error: `Arcode route is not available in this build: ${pathname}` })
       return
     }
 
@@ -4168,7 +4382,15 @@ export async function main(argv = process.argv.slice(2)) {
           recordUsage(ledger, info, 'allowed')
           persistUsage()
         }
-        proxyToEngine(req, res, upstreamUrl, bodyBuffer, upstreamAuth, abliterated)
+        const forward = () => {
+          if (res.destroyed || res.writableEnded) return
+          proxyToEngine(req, res, upstreamUrl, bodyBuffer, upstreamAuth, abliterated)
+        }
+        if (engineRestartPromise) {
+          engineRestartPromise.then(forward, forward)
+          return
+        }
+        forward()
       },
       () => {
         if (!res.headersSent) sendJson(res, 413, { error: 'request body too large', code: 'usage_body_limit', maxBytes: MAX_ENGINE_REQUEST_BYTES })
@@ -4176,17 +4398,71 @@ export async function main(argv = process.argv.slice(2)) {
     )
   })
 
+  // Stable loopback ports for the Freebuff and Qoder providers so
+  // opencode.json never points at a dead ephemeral bridge port after a restart.
+  async function bindLoopbackProxy(proxyServer, startPort) {
+    for (let port = startPort; port < startPort + 12; port += 1) {
+      try {
+        await new Promise((resolve, reject) => {
+          const onError = (err) => { proxyServer.off('listening', onListening); reject(err) }
+          const onListening = () => { proxyServer.off('error', onError); resolve() }
+          proxyServer.once('error', onError)
+          proxyServer.once('listening', onListening)
+          proxyServer.listen(port, '127.0.0.1')
+        })
+        return port
+      } catch (err) {
+        if (err.code !== 'EADDRINUSE') throw err
+      }
+    }
+    return null
+  }
+
   server.listen(runtime.port, runtime.host, () => {
     const { port } = server.address()
     const displayHost = runtime.host === '0.0.0.0' ? '127.0.0.1' : runtime.host
     const url = `http://${displayHost}:${port}`
+    bridgeBaseUrl = `http://127.0.0.1:${port}`
+    bindLoopbackProxy(freebuffProxyServer, freebuffProxyPort).then((proxyPort) => {
+      if (proxyPort === null) {
+        console.error(`[freebuff] no free proxy port near ${freebuffProxyPort}; provider not synced`)
+        return
+      }
+      const providerBase = `http://127.0.0.1:${proxyPort}`
+      freebuffProviderBase = providerBase
+      if (freebuff.connected) {
+        ;(async () => {
+          try {
+            await freebuff.pruneLegacyProvider()
+            for (let attempt = 0; attempt < 30; attempt += 1) {
+              if (await freebuff.readyToSync(providerBase).catch(() => false)) break
+              await new Promise((r) => setTimeout(r, 100))
+            }
+          } catch (err) {
+            console.error(`[freebuff] provider sync failed: ${err.message}`)
+          }
+        })()
+      }
+    }).catch((err) => console.error(`[freebuff] proxy listener failed: ${err.message}`))
+    bindLoopbackProxy(qoderProxyServer, qoderProxyPort).then((proxyPort) => {
+      if (proxyPort === null) {
+        console.error(`[qoder] no free proxy port near ${qoderProxyPort}; provider not synced`)
+        return
+      }
+      const providerBase = `http://127.0.0.1:${proxyPort}`
+      qoderProviderBase = providerBase
+      if (qoder.connected) {
+        qoder.syncProvider(providerBase).catch((err) => {
+          console.error(`[qoder] provider sync failed: ${err.message}`)
+        })
+      }
+    }).catch((err) => console.error(`[qoder] proxy listener failed: ${err.message}`))
     if (lock.lockFile) {
       fsp.writeFile(lock.lockFile, JSON.stringify({ pid: process.pid, url, enginePid: proc?.child?.pid ?? null, startedAt: Date.now() }), 'utf8').catch(() => {})
     }
     console.log(`${BRIDGE_MARKER} listening on ${url}`)
   })
 
-  let stopping = false
   const stopChild = (child) => {
     if (!child || child.killed) return
     try {
@@ -4201,6 +4477,8 @@ export async function main(argv = process.argv.slice(2)) {
     if (stopping) return
     stopping = true
     server.close()
+    try { freebuffProxyServer.close() } catch {}
+    try { qoderProxyServer.close() } catch {}
     stopChild(proc?.child)
     stopChild(wireproxyChild)
     stopChild(sshChild)
@@ -4214,6 +4492,8 @@ export async function main(argv = process.argv.slice(2)) {
     if (stopping) return
     stopping = true
     console.error(`[egress-bridge] server error: ${err.message}`)
+    try { freebuffProxyServer.close() } catch {}
+    try { qoderProxyServer.close() } catch {}
     stopChild(proc?.child)
     stopChild(wireproxyChild)
     stopChild(sshChild)
@@ -4224,11 +4504,7 @@ export async function main(argv = process.argv.slice(2)) {
   process.on('SIGTERM', shutdown)
   process.on('SIGINT', shutdown)
   process.on('exit', () => { if (lock.lockFile) releaseBridgeLock(lock.lockFile) })
-  proc?.child?.once('exit', () => {
-    server.close()
-    if (lock.lockFile) releaseBridgeLock(lock.lockFile)
-    process.exit(0)
-  })
+  watchEngine(proc)
 }
 
 const invokedDirectly = (() => {

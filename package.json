@@ -21,7 +21,9 @@
     "install:linux": "bash installer/linux/install.sh",
     "backend": "node scripts/arcode-backend.mjs",
     "backend:export": "node scripts/arcode-backend.mjs export",
-    "test:linux-themes": "node scripts/test-linux-themes.mjs"
+    "test:linux-themes": "node scripts/test-linux-themes.mjs",
+    "test:freebuff-auth": "node scripts/test-freebuff-auth.mjs",
+    "test:qoder-auth": "node scripts/test-qoder-auth.mjs"
   },
   "engines": {
     "node": ">=22"

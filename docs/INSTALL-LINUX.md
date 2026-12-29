@@ -104,7 +104,17 @@ Or, for a package install: `sudo apt remove arcode`.
 - Helper binaries: the Linux build can carry `deps/wireproxy` and
   `deps/impersonate` (fetched by `scripts/fetch-deps.mjs`); Tor comes from the
   distro package (`tor` on `PATH`) or a binary dropped in `deps/tor/`. The
-  `freebuff/` auxiliary engine is Windows-only.
+  `freebuff/` auxiliary engine is Windows-only; Linux instead implements the
+  public Freebuff CLI device-code sign-in in `egress-bridge.mjs` plus a local
+  OpenAI-compatible proxy for the registered `freebuff` provider (credentials
+  in `<config>/opencode/arcode-freebuff.json`, mode 0600). Qoder works the
+  same way: the bridge adapts the vendored MIT Qoder protocol plugin
+  (`qoder-protocol.mjs`) for device sign-in, quota usage and a local
+  OpenAI-compatible proxy, registering the `qoder` provider in
+  `opencode.json` (credentials in `<config>/opencode/arcode-qoder.json`, mode
+  0600; proxy on `127.0.0.1:43190`, override with
+  `ARCODE_QODER_PROXY_PORT`). The local "Reset limit" button zeroes the local
+  usage ledger.
 - Auto-update is not wired for Linux; replace the tree to upgrade.
 
 ## Engine binary

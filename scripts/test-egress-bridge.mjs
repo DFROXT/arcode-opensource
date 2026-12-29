@@ -88,6 +88,53 @@ if (!json) console.log('== Egress bridge')
 
 const root = await fsp.mkdtemp(path.join(os.tmpdir(), 'arcode-egress-test-'))
 
+// Stub Freebuff login/API host so the bridge's real sign-in flow can be
+// exercised end to end without touching freebuff.com or real credentials.
+let freebuffPending = true
+const freebuffStub = http.createServer((req, res) => {
+  const url = new URL(req.url, 'http://127.0.0.1')
+  let raw = ''
+  req.on('data', (c) => { raw += c })
+  req.on('end', () => {
+    const send = (status, body) => {
+      res.writeHead(status, { 'content-type': 'application/json' })
+      res.end(JSON.stringify(body))
+    }
+    if (url.pathname === '/api/auth/cli/code') {
+      const body = JSON.parse(raw || '{}')
+      send(200, { fingerprintId: body.fingerprintId, fingerprintHash: 'b'.repeat(64), loginUrl: 'https://freebuff.com/login?auth_code=stub', expiresAt: Date.now() + 3600000 })
+    } else if (url.pathname === '/api/auth/cli/status') {
+      if (freebuffPending) send(401, { error: 'Authentication failed' })
+      else send(200, { user: { id: 'usr_stub', email: 'stub@example.com', authToken: 'tok_stub' } })
+    } else if (url.pathname === '/api/v1/freebuff/models') {
+      send(200, {
+        protocol: 1,
+        fetchId: 'fbf1.stub',
+        rows: [
+          { key: 'm-deepseek', handle: 'fbm1.stub', displayName: 'DeepSeek V4.1 Flash', access: 'open' },
+          { key: 'm-locked', handle: 'fbm1.locked', displayName: 'Locked Model', access: 'locked' },
+        ],
+      })
+    } else if (url.pathname === '/api/v1/freebuff/session' || url.pathname === '/api/v1/freebuff/session/admission') {
+      send(200, { status: 'active', instanceId: 'inst_stub', remainingMs: 1800000, freebucks: { daily: { limit: 25, spent: 5, remaining: 20, resetAt: null } }, freeWindows: { dayLimit: 3, dayUsed: 1 } })
+    } else if (url.pathname === '/api/v1/agent-runs') {
+      send(200, { runId: 'run_stub' })
+    } else if (url.pathname === '/api/v1/chat/completions') {
+      send(200, { id: 'chat_stub', object: 'chat.completion', choices: [] })
+    } else if (url.pathname === '/api/auth/cli/logout') {
+      send(200, { ok: true })
+    } else {
+      send(404, { error: `unexpected freebuff stub path: ${url.pathname}` })
+    }
+  })
+})
+await new Promise((resolve) => freebuffStub.listen(0, '127.0.0.1', resolve))
+const freebuffStubUrl = `http://127.0.0.1:${freebuffStub.address().port}`
+const bridgeXdgConfig = path.join(root, 'xdg-config')
+const testProxyPort = 43189 + (Number(process.pid) % 1000)
+const testQoderProxyPort = 45000 + (Number(process.pid) % 1000)
+const testXdg = path.join(root, 'xdg-config2')
+
 await check('shim and bridge sources carry their markers', () => {
   assert(fs.readFileSync(BRIDGE, 'utf8').includes('arcode-open-source: local egress bridge'), 'bridge marker missing')
   assert(fs.readFileSync(SHIM, 'utf8').includes('arcode-open-source: stock-engine service shim'), 'shim marker missing')
@@ -96,6 +143,7 @@ await check('shim and bridge sources carry their markers', () => {
 
 const stub = path.join(root, 'stub-engine.mjs')
 await fsp.writeFile(stub, [
+  "#!/usr/bin/env node",
   "import http from 'node:http'",
   "import zlib from 'node:zlib'",
   "const args = process.argv.slice(2)",
@@ -147,11 +195,12 @@ await fsp.writeFile(stub, [
   "    })",
   "    return",
   "  }",
-  "  if (req.url.startsWith('/api/')) { res.writeHead(200, {'content-type':'text/html; charset=utf-8'}); res.end('<!doctype html><html><body>spa</body></html>'); return }",
+  "  if (req.url.startsWith('/api/') || req.url.startsWith('/_arcodeapp/') || req.url.startsWith('/_olliecode/')) { res.writeHead(200, {'content-type':'text/html; charset=utf-8'}); res.end('<!doctype html><html><body>spa</body></html>'); return }",
   "  if (req.url.startsWith('/vcs')) { res.writeHead(200, {'content-type':'application/json'}); res.end(JSON.stringify({branch:'main',default_branch:'master'})); return }",
   "  res.writeHead(200, {'content-type':'application/json'}); res.end(JSON.stringify({engine:true,url:req.url}))",
   "}).listen(port, '127.0.0.1', () => console.log('stub listening on http://127.0.0.1:' + server.address().port))",
 ].join('\n').replace("http.createServer", "const server = http.createServer"), 'utf8')
+if (process.platform !== 'win32') await fsp.chmod(stub, 0o755)
 
 function freePort() {
   return new Promise((resolve, reject) => {
@@ -281,7 +330,19 @@ await check('bridge starts in front of the stub engine', async () => {
   bridgeChild = spawn(process.execPath, [BRIDGE, '--engine', engineLauncher, '--state', stateFile], {
     windowsHide: true,
     stdio: ['ignore', 'pipe', 'pipe'],
-    env: { ...process.env, ARCODE_WARP_CLI: warpLauncher, ARCODE_WARP_PROXY_PORT: String(warpPort), ARCODE_TRACE_URL: 'http://warp.test/cdn-cgi/trace' },
+    env: {
+      ...process.env,
+      ARCODE_FREEBUFF_PROXY_PORT: String(testProxyPort),
+      ARCODE_QODER_PROXY_PORT: String(testQoderProxyPort),
+      ARCODE_XDG_CONFIG: testXdg,
+      ARCODE_WARP_CLI: warpLauncher,
+      ARCODE_WARP_PROXY_PORT: String(warpPort),
+      ARCODE_TRACE_URL: 'http://warp.test/cdn-cgi/trace',
+      ARCODE_FREEBUFF_BASE: freebuffStubUrl,
+      ARCODE_FREEBUFF_API: freebuffStubUrl,
+      ARCODE_FREEBUFF_CATALOG_BASE: `${freebuffStubUrl}/constants`,
+      XDG_CONFIG_HOME: testXdg,
+    },
   })
   const line = await waitForLine(bridgeChild, /listening on (http:\/\/[^\s]+)/)
   bridgeUrl = line.replace(/[.,;]+$/, '')
@@ -577,6 +638,55 @@ await check('unknown egress route returns structured error, not HTML 404', async
   return body.error
 })
 
+await check('fork-only account routes return JSON instead of the engine HTML shell', async () => {
+  const post = (path) => fetch(bridgeUrl + path, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' })
+
+  const before = await (await fetch(bridgeUrl + '/_arcodeapp/freebuff')).json()
+  assert(before.connected === false, 'freebuff status should start disconnected')
+
+  const started = await (await post('/_arcodeapp/freebuff/start')).json()
+  assert(started.ok === true && started.loginUrl === 'https://freebuff.com/login?auth_code=stub', `login code failed: ${JSON.stringify(started)}`)
+
+  const pending = await (await post('/_arcodeapp/freebuff/status')).json()
+  assert(pending.status === 'pending', `expected pending, got ${JSON.stringify(pending)}`)
+
+  freebuffPending = false
+  const connected = await (await post('/_arcodeapp/freebuff/status')).json()
+  assert(connected.status === 'connected' && connected.email === 'stub@example.com' && connected.providerWritten === true, `sign-in failed: ${JSON.stringify(connected)}`)
+  const providerCfg = JSON.parse(await fsp.readFile(path.join(testXdg, 'opencode', 'opencode.json'), 'utf8'))
+  const base = providerCfg.providers.freebuff.settings.baseURL
+  assert(base === `http://127.0.0.1:${testProxyPort}/freebuff/v1`, `provider baseURL not on the stable port: ${base}`)
+  assert(base.split('/')[2] !== bridgeUrl.split('/')[2], 'provider baseURL points at the ephemeral bridge port')
+
+  const info = await (await fetch(bridgeUrl + '/_arcodeapp/freebuff')).json()
+  assert(info.connected === true && info.quota?.hoursRemaining === 4, `quota missing: ${JSON.stringify(info)}`)
+
+  const logout = await (await post('/_arcodeapp/freebuff/logout')).json()
+  assert(logout.ok === true, 'freebuff logout did not acknowledge')
+
+  const qoder = await (await fetch(bridgeUrl + '/_arcodeapp/qoder')).json()
+  assert(qoder.connected === false, 'qoder status should report disconnected')
+  const qoderUsage = await (await fetch(bridgeUrl + '/_arcodeapp/qoder/usage')).json()
+  assert(qoderUsage.ok === true && qoderUsage.usage === null, 'qoder usage shape wrong')
+
+  const qoderIntegration = await (await fetch(bridgeUrl + '/api/integration/qoder')).json()
+  assert(qoderIntegration.data?.id === 'qoder' && Array.isArray(qoderIntegration.data?.connections), 'qoder integration route shape wrong')
+  assert(qoderIntegration.data.connections.length === 0, 'qoder integration should have no connections when signed out')
+  const qoderProxy = await fetch(bridgeUrl + '/qoder/v1/models')
+  assert(qoderProxy.status === 401, `qoder proxy without sign-in returned ${qoderProxy.status}`)
+
+  const reset = await post('/_arcodeapp/reset-limits?mode=fast')
+  assert(reset.status === 200, `reset-limits status ${reset.status}`)
+  const resetBody = await reset.json()
+  assert(resetBody.ok === true && resetBody.mode === 'local', 'reset-limits did not reset the local ledger')
+
+  const unknown = await fetch(bridgeUrl + '/_arcodeapp/fork-only/future')
+  assert(unknown.status === 404, `unknown fork route status ${unknown.status}`)
+  const unknownBody = await unknown.json()
+  assert(/not available in this build/.test(unknownBody.error ?? ''), 'unknown fork route returned HTML or wrong JSON')
+  return 'freebuff login + provider + proxy + logout, qoder, reset-limits'
+})
+
 await check('usage limits cap prompt dispatches and report state', async () => {
   const api = (suffix, init) => fetch(bridgeUrl + '/_arcodeapp/usage' + suffix, init)
   const post = (body) => ({ method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) })
@@ -693,6 +803,7 @@ await check('stopping the bridge reaps the engine', async () => {
 })
 
 await new Promise((resolve) => socksServer.close(resolve))
+await new Promise((resolve) => freebuffStub.close(resolve))
 await fsp.rm(root, { recursive: true, force: true }).catch(() => undefined)
 
 const failed = results.filter((r) => !r.ok)
