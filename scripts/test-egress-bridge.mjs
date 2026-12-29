@@ -112,7 +112,7 @@ await fsp.writeFile(stub, [
   "    res.writeHead(200, {'content-type':'application/json'}); res.end(payload); return",
   "  }",
   "  if (req.url === '/api/stream') { res.writeHead(200, {'content-type':'text/event-stream'}); res.write('data: ok\\n\\n'); res.end(); return }",
-  "  if (req.url === '/api/event') {",
+  "  if (req.url === '/api/event' || req.url.startsWith('/api/event?')) {",
   "    res.writeHead(200, {'content-type':'text/event-stream; charset=utf-8'});",
   "    const t = 1700000000000",
   "    const sid = 'ses_sse', mid = 'msg_sse', textId = 'text-0'",
@@ -124,6 +124,16 @@ await fsp.writeFile(stub, [
   "    send('evt_3', 'session.next.text.delta', {timestamp:t+2, sessionID:sid, assistantMessageID:mid, textID:textId, delta:'hello'})",
   "    send('evt_4', 'session.next.text.ended', {timestamp:t+3, sessionID:sid, assistantMessageID:mid, textID:textId, text:'hello'})",
   "    send('evt_5', 'session.next.step.ended', {timestamp:t+4, sessionID:sid, assistantMessageID:mid, finish:'stop', cost:0, tokens:{input:10,output:5,reasoning:0,cache:{read:0,write:0}}})",
+  "    if (req.url.includes('reconnect=1')) {",
+  "      setTimeout(() => {",
+  "        send('evt_6', 'session.next.tool.called', {timestamp:t+5, sessionID:sid, assistantMessageID:mid, callID:'call_shell_1', tool:'shell', provider:{executed:true, metadata:{shellID:'sh_1'}}})",
+  "        send('evt_7', 'session.next.tool.progress', {timestamp:t+6, sessionID:sid, assistantMessageID:mid, callID:'call_shell_1', metadata:{shellID:'sh_1', output:'running'}})",
+  "        send('evt_8', 'shell.created', {info:{id:'sh_1', command:'sleep 5'}})",
+  "        send('evt_9', 'session.next.tool.success', {timestamp:t+7, sessionID:sid, assistantMessageID:mid, callID:'call_shell_1', provider:{executed:true, metadata:{shellID:'sh_1'}}, content:[]})",
+  "      }, 180)",
+  "      setTimeout(() => res.end(), 4000)",
+  "      return",
+  "    }",
   "    res.end(); return",
   "  }",
   "  if (req.method === 'POST' && req.url.startsWith('/api/session/') && req.url.endsWith('/prompt')) {",
@@ -336,6 +346,51 @@ await check('stock session.next SSE events translate for the fork reducer', asyn
   return 'session.execution / step / text events translated'
 })
 
+await check('SSE hub replays tool/shell events missed during a client reconnect', async () => {
+  // Client 1 connects, reads the opening burst, then drops mid-command.
+  const ac = new AbortController()
+  const first = await fetch(bridgeUrl + '/api/event?reconnect=1', { signal: ac.signal })
+  assert(first.status === 200, `first stream status ${first.status}`)
+  const reader = first.body.getReader()
+  const dec = new TextDecoder()
+  let seen = ''
+  while (!seen.includes('session.text.delta')) {
+    const { value, done } = await reader.read()
+    if (done) break
+    seen += dec.decode(value, { stream: true })
+  }
+  assert(seen.includes('session.text.delta'), 'first client missed opening burst')
+  ac.abort()
+  try { await reader.cancel() } catch {}
+
+  // Tool/shell events fire while no renderer is attached.
+  await new Promise((r) => setTimeout(r, 420))
+
+  // Client 2 reconnects and must receive the missed events from the hub buffer.
+  const second = await fetch(bridgeUrl + '/api/event')
+  assert(second.status === 200, `second stream status ${second.status}`)
+  const reader2 = second.body.getReader()
+  let replayed = ''
+  const deadline = Date.now() + 2500
+  while (Date.now() < deadline) {
+    const chunk = await Promise.race([
+      reader2.read(),
+      new Promise((r) => setTimeout(() => r({ timeout: true }), 400)),
+    ])
+    if (chunk.timeout) break
+    if (chunk.done) break
+    replayed += dec.decode(chunk.value, { stream: true })
+    if (replayed.includes('session.tool.success')) break
+  }
+  try { await reader2.cancel() } catch {}
+  assert(replayed.includes('session.tool.called'), 'reconnect lost session.tool.called')
+  assert(replayed.includes('session.tool.progress'), 'reconnect lost session.tool.progress')
+  assert(replayed.includes('shell.created'), 'reconnect lost shell.created')
+  assert(replayed.includes('session.tool.success'), 'reconnect lost session.tool.success')
+  assert(!replayed.includes('session.text.delta'), 'already-delivered events replayed twice')
+  return 'missed tool + shell frames replayed once on reconnect'
+})
+
 await check('native opencode models are rewritten to aisdk in global config', async () => {
   const cfgRoot = path.join(root, 'xdg-native')
   const cacheDir = path.join(cfgRoot, 'cache', 'opencode')
@@ -345,7 +400,7 @@ await check('native opencode models are rewritten to aisdk in global config', as
   await fsp.writeFile(path.join(cacheDir, 'models.json'), JSON.stringify({
     opencode: {
       models: {
-        'native-one': { id: 'native-one', provider: { api: 'https://opencode.ai/inference/openai/v1' } },
+        'native-one': { id: 'native-one', provider: { api: 'https://opencode.ai/inference/openai/v1' }, variants: { low: {}, high: {}, max: {} } },
         'aisdk-one': { id: 'aisdk-one', provider: { npm: '@ai-sdk/openai', api: 'https://opencode.ai/inference/openai/v1' } },
       },
     },
@@ -363,6 +418,7 @@ await check('native opencode models are rewritten to aisdk in global config', as
   assert(saved.provider.custom.models.keep.name === 'Keep', 'existing provider clobbered')
   assert(saved.provider.opencode.models['native-one'].provider.npm === '@ai-sdk/openai-compatible', 'native npm missing')
   assert(saved.provider.opencode.models['native-one'].provider.api === 'https://opencode.ai/inference/openai/v1', 'native api missing')
+  assert(Array.isArray(saved.provider.opencode.models['native-one'].variants) && saved.provider.opencode.models['native-one'].variants.length === 0, 'variants sentinel missing (stock 2.6.7 would rebuild and drop max)')
   assert(saved.provider.opencode.models['aisdk-one'] === undefined, 'aisdk model needlessly rewritten')
   const second = ensureStockNativeModelConfig({
     HOME: cfgRoot,
@@ -370,7 +426,7 @@ await check('native opencode models are rewritten to aisdk in global config', as
     XDG_CACHE_HOME: path.join(cfgRoot, 'cache'),
   })
   assert(second.changed === false, 'second run was not idempotent')
-  return 'merged native-one -> aisdk, custom preserved'
+  return 'merged native-one -> aisdk, variants sentinel, custom preserved'
 })
 
 await check('stock HTML fallbacks on fork-only /api routes become JSON', async () => {
@@ -591,6 +647,13 @@ await check('upstream mode meters completion calls with the same gate', async ()
     const post = (body) => ({ method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) })
     await api('/reset', post({}))
     await api('/config', post({ config: { usage: { enabled: true, dailyRequestLimit: 1, perSessionLimit: 0, dailyTokenLimit: 0, resetHour: 0 } } }))
+    // Host may have a live WARP/Tor lane; pin direct so the stub upstream is
+    // always reachable and the assertion measures the usage gate, not egress.
+    await fetch(url + '/_arcodeapp/egress/config', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ config: { enabled: false, activeMethod: 'direct' } }),
+    })
 
     const complete = (session, text) => fetch(url + '/v1/chat/completions', {
       method: 'POST',

@@ -13,7 +13,8 @@
   const LS_LAST_RESET = "ui_toolbar_last_reset";
   const RESET_COOLDOWN_MS = 3 * 60 * 1000;
   const BOOT_GRACE_MS = 15000;
-  const BAR_HEIGHT = 40;
+  const IS_LINUX = /Linux/i.test((navigator.platform || "") + " " + (navigator.userAgent || ""));
+  const BAR_HEIGHT = IS_LINUX ? 48 : 40;
 
   const bootedAt = Date.now();
   let lastResetAt = Number(localStorage.getItem(LS_LAST_RESET) || 0);
@@ -31,17 +32,24 @@
       position: fixed;
       bottom: 0; left: 0;
       width: max-content;
-      max-width: calc(100vw - 320px);
+      ${IS_LINUX
+        ? `max-width: calc(100vw - 20px);
+      height: var(--oc-toolbar-height, ${BAR_HEIGHT}px);
+      z-index: 61;
+      gap: 7px;
+      padding: 8px 14px;
+      background-color: var(--kit-bg-subtle, var(--kit-bg-layer-01, #f7f7f7));`
+        : `max-width: calc(100vw - 320px);
       height: ${BAR_HEIGHT}px;
       z-index: 999999;
+      gap: 10px;
+      padding: 0 12px;
+      background-color: var(--kit-bg-layer-01, #f7f7f7);`}
       display: flex;
       align-items: center;
       justify-content: flex-start;
-      gap: 10px;
-      padding: 0 12px;
       font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
       font-size: 12px;
-      background-color: var(--kit-bg-layer-01, #f7f7f7);
       border-top: 1px solid var(--kit-border-base, rgba(0, 0, 0, 0.08));
       color: var(--kit-text-base, #2c2a38);
       user-select: none;
@@ -545,6 +553,10 @@
   }
 
   function adjustLayout() {
+    // Linux joins the app footer (.oc-toolbar), which already reserves its
+    // height through --oc-toolbar-height and #root padding-bottom. Other
+    // platforms keep the original inline root offset.
+    if (IS_LINUX) return;
     const root = document.getElementById("root");
     if (root) {
       root.style.height = `calc(100dvh - ${BAR_HEIGHT}px)`;

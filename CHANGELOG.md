@@ -3,11 +3,38 @@
 All notable changes to Arcode are documented here. Versions follow the
 application's own version scheme (see `app/VERSION`).
 
-  - Community panel X / Twitter link corrected to https://x.com/mayankbhaskarrr.
-
 ## [2027.2.28.4-v2-beta] - 2026-12-29
 
 ### Fixed
+
+- **Linux thinking limit Max option restored.** The stock-engine config rewrite
+  no longer rebuilds a native model entry with only `variants: {}`, which
+  dropped inherited catalog controls such as `max`. An explicit empty
+  `variants` array preserves the catalog's inherited thinking variants on
+  Linux while still routing native models through `aisdk`.
+- **Linux shell tool no longer blanks while a command runs.** The SSE replay
+  hub now tracks a delivery cursor per connection and only advances it after
+  the write callback confirms the frame left the socket, so a dying or
+  reconnecting renderer cannot skip `session.tool.*` / `shell.*` events.
+  Replayed frames are deduplicated by sequence and continue from the highest
+  confirmed cursor.
+- **Linux footer overlaps/blanks the bottom-left toolbar.** The footer now
+  joins the app `.oc-toolbar` surface on Linux (matching height, surface
+  colour, z-index and padding) instead of drawing a second offset band over
+  it. The layout adjustment is gated to Linux; Windows keeps its original
+  toolbar geometry.
+- **Catppuccin themes.** Latte, Frappe, Macchiato and Mocha are now available
+  in the app-wide appearance picker, with matching taglines.
+
+### Added ? Linux only
+
+- **GTK / Qt / KDE / Matugen desktop theme sync.** A Linux-only "System theme"
+  footer panel exports the active Arcode palette to `gtk-3.0/gtk-4.0`
+  `gtk.css`, `qt5ct`/`qt6ct` colour palettes, a KDE `Arcode.colors`
+  scheme, and a Matugen template/palette snapshot. The panel is hidden unless
+  the main process reports `supported: true` (Linux); Windows is untouched.
+  State is stored in `~/.config/arcode/linux-themes.json`, with an optional
+  auto-apply setting for theme changes.
 
 - **False "auto updating" when already current.** Forced/manual update checks
   and the Help menu no longer treat the installed version as newer because
@@ -23,13 +50,25 @@ application's own version scheme (see `app/VERSION`).
   `%APPDATA%\Arcode Bridge`. The electron-builder `installer.nsh` cleans the
   same data directories on uninstall.
 
-- **Linux Auto JB button no longer permanently greyed out.** The Linux
+- **Linux Auto JB button no longer permanently greyed out (#34).** The Linux
   egress bridge now implements the fork-engine routes the renderer calls
   (`GET/POST /_arcodeapp/abliterated`, `GET/POST /_arcodeapp/abliterated/content`)
   and persists state to `arcode-abliterated.json` beside `arcode-egress.json`.
   When Auto JB is enabled with custom instructions, translated stock-engine
   prompts prepend `<auto_jb_instructions>` so Auto JB actually applies on
-  Linux. Covered by `scripts/test-egress-bridge.mjs`.
+  Linux. The toolbar toggle now prefers the sidecar entry, probes the sidecar
+  and every configured HTTP server until one answers `/_arcodeapp/abliterated`,
+  and remembers the entry that answered for toggle/edit. Covered by
+  `scripts/test-egress-bridge.mjs` and `scripts/test-linux-themes.mjs`.
+- **Auto-reset no longer crash-restarts the app/CLI by itself.** The reset
+  engine used to run `taskkill /F /IM opencode-cli.exe` (every CLI on the
+  machine, including unrelated sessions) and relaunch the whole app whenever
+  the quota guard fired, which surfaced as the app crashing on its own. It now
+  stops only the PID recorded in `service.json` after validating the process
+  name/argv, and only on Linux/Windows recorded-service paths. Auto-relaunch is
+  skipped in test roots, guarded by `_arcRestarting`, and rate-limited to once
+  per two minutes via `lastAutoRestartAt`; the guard tick and retry timer also
+  honor that cooldown.
 
 ### Changed
 

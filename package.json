@@ -20,7 +20,8 @@
     "release:linux:archive": "bash scripts/package-release-linux.sh",
     "install:linux": "bash installer/linux/install.sh",
     "backend": "node scripts/arcode-backend.mjs",
-    "backend:export": "node scripts/arcode-backend.mjs export"
+    "backend:export": "node scripts/arcode-backend.mjs export",
+    "test:linux-themes": "node scripts/test-linux-themes.mjs"
   },
   "engines": {
     "node": ">=22"
