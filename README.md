@@ -508,6 +508,7 @@ Nothing here is shipped yet — this is the roadmap, not a changelog entry.
 | Doc | What's inside |
 | --- | --- |
 | [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) | Process chain, launcher, shell, engine, IPC, update path |
+| [`docs/DESKTOP-THEME.md`](docs/DESKTOP-THEME.md) | Matugen GTK/Qt desktop theme sync and Linux Appearance palettes |
 | [`docs/USAGE-LIMITS.md`](docs/USAGE-LIMITS.md) | Local prompt ledger, daily/session caps, `/_arcodeapp/usage*` routes |
 | [`docs/STANDALONE-BACKEND.md`](docs/STANDALONE-BACKEND.md) | Stripped standalone backend, upstream host + API key proxy, CLI presets |
 | [`docs/PATCHING.md`](docs/PATCHING.md) | Every anchor the patch changes, and why |

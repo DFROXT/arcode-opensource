@@ -14,8 +14,26 @@ application's own version scheme (see `app/VERSION`).
   Arcode themes. Built from the community prototype in PR #36.
 - **Android CI workflow.** `.github/workflows/android.yml` runs the unit
   tests, builds the debug and release APKs with SDK 37 / build-tools 37.0.0,
-  and publishes them with `SHA256SUMS.txt` to a GitHub Release on a
-  `v*-android` tag or a manual `workflow_dispatch`.
+  and publishes them with `SHA256SUMS-android.txt` to a GitHub Release on a
+  `v*-android` tag, on a manual `workflow_dispatch`, and alongside the desktop
+  artifacts on the main `v2027.2.28.4-v2-beta` release.
+
+### Added - Linux desktop theme and engine cache
+
+- **Matugen GTK/Qt desktop theme (#39, @sang765).** A Linux-only Matugen kit
+  (`packaging/matugen/apply.sh` + templates) pushes the active Arcode palette
+  into GTK 3/4, KDE/Qt and Qt6CT with backups, `--restore`, `--dry-run` and
+  `--prefix`. Three Linux-only Appearance palettes (Matugen, GTK, Qt) select
+  it from the app; Matugen pulls live colours from the desktop wallpaper and
+  watches it for changes. Launcher `--sync-desktop-theme` and
+  `ARCODE_DESKTOP_THEME=1`; docs in `docs/DESKTOP-THEME.md`; tests in
+  `scripts/test-matugen-theme.sh`.
+- **Linux engine cache (#40, @sang765).** `scripts/fetch-engine.mjs` caches
+  `opencode-cli` per upstream version (`vendor/engine-cache/`, or
+  `ARCODE_ENGINE_CACHE` / `--cache`), verifies the cached SHA-256, re-downloads
+  on a corrupt entry, and skips the network for an already-cached pinned
+  version. `--no-cache` and `--force` bypass it; new tests cover cache hit,
+  miss, latest-tag reuse and corruption.
 
 ## [2027.2.28.4-v2-beta] - 2026-12-29
 
