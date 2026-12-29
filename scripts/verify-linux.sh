@@ -224,10 +224,10 @@ if [ -n "$app" ]; then
     if [ -f "$app/desktop-pkg/resources/opencode-cli.version" ]; then
         engine_version=$(tr -d '[:space:]' < "$app/desktop-pkg/resources/opencode-cli.version")
         pass "engine version recorded: $engine_version"
-        if [ "$engine_version" = '2.6.7' ]; then
-            pass 'engine version is the verified official OpenCode v2.6.7 pin'
+        if [ "$engine_version" = '2.7.0' ]; then
+            pass 'engine version is the verified official OpenCode v2.7.0 pin'
         else
-            fail "engine version $engine_version is not the verified official 2.6.7 pin"
+            fail "engine version $engine_version is not the verified official 2.7.0 pin"
         fi
     else
         fail 'engine version file missing: desktop-pkg/resources/opencode-cli.version'

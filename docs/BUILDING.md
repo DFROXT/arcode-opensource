@@ -130,6 +130,8 @@ need the portable release archive:
 2. Extract it into `app/`.
 3. Run `scripts\build.ps1` to re-stage `src\desktop` and verify.
 
-`src/desktop` contains everything editable; only the three large upstream
-binaries (`electron/`, `opencode-cli.exe`, `freebuff.exe`) come from the
-archive.
+`src/desktop` contains everything editable; `electron/` and `freebuff.exe`
+come from the archive. `scripts\build.ps1` fetches `opencode-cli.exe` v2.7.0
+automatically via `scripts\fetch-engine.mjs --platform win32 --version 2.7.0`
+(`-EngineVersion` overrides, `-SkipEngine` keeps the staged binary), and writes
+its `.hash` and `.version` sidecars before verification.

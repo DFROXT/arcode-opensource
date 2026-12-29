@@ -2447,7 +2447,7 @@ export function ensureStockNativeModelConfig(env = process.env) {
       continue
     }
     const nextModel = { ...existing, provider: { ...OPENCODE_NATIVE_PROVIDER, ...(existingProvider ?? {}) } }
-    // Stock 2.6.7 rebuilds variants from default supports when a native model
+    // Stock 2.7.0 rebuilds variants from default supports when a native model
     // is repackaged to aisdk, dropping catalog controls like `max`. An explicit
     // `variants` array (even empty) stops that rebuild and keeps the catalog's
     // inherited variants intact.
