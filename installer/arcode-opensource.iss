@@ -1,5 +1,5 @@
 #define MyAppName "Arcode"
-#define MyAppVersion "2027.2.28.3"
+#define MyAppVersion "2027.2.28.4"
 #define MyAppPublisher "Arcode Open Source"
 #define MyAppExeName "arcode.exe"
 
@@ -43,5 +43,52 @@ Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; Tasks: de
 [Run]
 Filename: "{app}\{#MyAppExeName}"; Description: "Launch {#MyAppName}"; Flags: nowait postinstall skipifsilent
 
+[InstallDelete]
+; The egress bridge host used to keep a Chromium profile here; it now lives
+; under %TEMP%, so remove the legacy folder on install/update.
+Type: filesandordirs; Name: "{userappdata}\Arcode Bridge"
+
 [UninstallDelete]
 Type: filesandordirs; Name: "{app}"
+Type: filesandordirs; Name: "{userappdata}\Arcode Bridge"
+Type: filesandordirs; Name: "{userappdata}\ai.arcode.desktop.dev"
+
+[Code]
+procedure DeleteTree(const Dir: String);
+var
+  FindRec: TFindRec;
+begin
+  if FindFirst(Dir + '\*', FindRec) then
+  begin
+    try
+      repeat
+        if (FindRec.Name <> '.') and (FindRec.Name <> '..') then
+        begin
+          if (FindRec.Attributes and FILE_ATTRIBUTE_DIRECTORY) <> 0 then
+          begin
+            DeleteTree(Dir + '\' + FindRec.Name);
+            RemoveDir(Dir + '\' + FindRec.Name);
+          end
+          else
+            DeleteFile(Dir + '\' + FindRec.Name);
+        end;
+      until not FindNext(FindRec);
+    finally
+      FindClose(FindRec);
+    end;
+  end;
+  RemoveDir(Dir);
+end;
+
+procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
+begin
+  if CurUninstallStep = usPostUninstall then
+  begin
+    { Also remove the install directory itself (and leftovers), the legacy
+      bridge profile, and the Electron userData directory so nothing is left
+      behind in AppData. }
+    DeleteTree(ExpandConstant('{app}'));
+    DeleteTree(ExpandConstant('{userappdata}\Arcode Bridge'));
+    DeleteTree(ExpandConstant('{userappdata}\ai.arcode.desktop.dev'));
+  end;
+end;

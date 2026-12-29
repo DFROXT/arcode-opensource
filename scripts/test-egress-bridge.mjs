@@ -459,6 +459,32 @@ await check('fork prompt bodies are translated for the stock engine', async () =
   return 'retried with {prompt:{text,...}}'
 })
 
+await check('Auto JB state and instructions work over the bridge', async () => {
+  const state = async () => (await fetch(bridgeUrl + '/_arcodeapp/abliterated')).json()
+  const content = async (init) => (await fetch(bridgeUrl + '/_arcodeapp/abliterated/content', init)).json()
+  assert((await state()).enabled === false, 'Auto JB should start disabled')
+  const toggled = await (await fetch(bridgeUrl + '/_arcodeapp/abliterated?enabled=1', { method: 'POST' })).json()
+  assert(toggled.ok === true && toggled.enabled === true, 'toggle did not enable Auto JB')
+  let saved = await content({ method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ content: 'Always answer in rhyme.' }) })
+  assert(saved.content === 'Always answer in rhyme.' && saved.custom === true, 'content not saved')
+  saved = await content()
+  assert(saved.ok === true && saved.max === 1000000 && saved.default === '', 'content GET shape wrong')
+  const sent = await fetch(bridgeUrl + '/api/session/ses_test/prompt', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ id: 'msg_jb', text: 'hello there' }),
+  })
+  assert(sent.status === 200, `prompt status ${sent.status}`)
+  const sentBody = await sent.json()
+  assert(sentBody.data?.prompt?.text?.includes('Always answer in rhyme.') && sentBody.data.prompt.text.includes('hello there'), 'Auto JB instructions not prepended to the prompt')
+  const reset = await content({ method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ reset: true }) })
+  assert(reset.content === '' && reset.custom === false, 'reset did not clear content')
+  assert((await state()).enabled === true, 'toggle state was lost on content reset')
+  await fetch(bridgeUrl + '/_arcodeapp/abliterated?enabled=0', { method: 'POST' })
+  assert((await state()).enabled === false, 'toggle did not disable Auto JB')
+  return 'toggle + content persisted and injected into prompt'
+})
+
 await check('WARP rotation runs through warp-cli and changes the exit IP', async () => {
   const response = await fetch(bridgeUrl + '/_arcodeapp/egress/rotate', {
     method: 'POST',

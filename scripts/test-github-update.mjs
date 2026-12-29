@@ -79,8 +79,10 @@ check('updater uses GitHub releases API', updater.includes('/releases/latest') &
 check('updater verifies sha256 before install', updater.includes('SHA-256 mismatch') && updater.includes('installWindows') && updater.includes('installLinux'))
 check('updater registers all IPC channels', ['arcode:update-status', 'arcode:update-check', 'arcode:update-install', 'arcode:update-confirm', 'arcode:update-open-release', 'arcode:app-version'].every((c) => updater.includes(c)))
 check('preload exposes checkForUpdate + openUpdateRelease', preload.includes('checkForUpdate') && preload.includes('openUpdateRelease'))
-check('toolbar renders pride update button', toolbar.includes('id="ui-btn-update"') && toolbar.includes('#e40303') && toolbar.includes('#ff8c00') && toolbar.includes('#ffed00') && toolbar.includes('#008026') && toolbar.includes('#24408e') && toolbar.includes('#732982'))
-check('toolbar animates pride stripes', toolbar.includes('@keyframes pride-stripes') && toolbar.includes('animation: pride-stripes'))
+check('updater treats equal versions as up to date even on forced checks', !updater.includes('!newer && !force') && updater.includes('if (!newer) {'))
+check('updater refuses to install a non-newer ready build', updater.includes('Arcode is already up to date.'))
+check('toolbar renders static update button', toolbar.includes('id="ui-btn-update"') && !toolbar.includes('pride') && !/linear-gradient\(100deg, #e40303/.test(toolbar))
+check('toolbar has no animated rainbow update css', !/pride-stripes|pride-glow|pride-shine/.test(toolbar))
 check('toolbar wires update flow', toolbar.includes('checkForUpdate') && toolbar.includes('installUpdate') && toolbar.includes('onUpdateReady'))
 check('toolbar uses preload arcode namespace', toolbar.includes('window.electron.arcode') && !/window\.electron\.(checkForUpdate|installUpdate|updateStatus|onUpdateReady|onUpdateProgress)/.test(toolbar))
 

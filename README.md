@@ -60,9 +60,9 @@ Arcode now ships the same hands-free reset stack as the Open Ghost build:
 
 ### Auto-update from GitHub
 
-The bottom-left toolbar carries a rainbow-striped **Update** button next to
-**Community** — animated pride stripes, live download percent, and a glow
-when an update is downloaded and verified. Click it to:
+The bottom-left toolbar carries a static **Update** button next to
+**Community** with live download percent and a prepared state once an update
+is downloaded and verified. Click it to:
 
 - Check the latest release on [`e2sy/arcode-opensource`](https://github.com/e2sy/arcode-opensource/releases/latest) from inside the app.
 - Download the right asset for your platform (Windows setup `.exe`, Linux
@@ -237,7 +237,7 @@ Grab the latest from **[Releases](https://github.com/e2sy/arcode-opensource/rele
 | File | Size | Use it for |
 | --- | --- | --- |
 | `arcode-opensource-setup.exe` | 289 MB | Per-user installer — Start-menu entry, uninstaller, no admin |
-| `arcode-opensource-2027.2.28.3-v2-beta-win-x64.zip` | 392 MB | Portable tree — run from a folder or USB stick |
+| `arcode-opensource-2027.2.28.4-v2-beta-win-x64.zip` | 392 MB | Portable tree — run from a folder or USB stick |
 | `SHA256SUMS.txt` | 213 B | Verify the download before you run it |
 
 The current release binaries are unsigned, so SmartScreen may show a

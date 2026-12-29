@@ -300,7 +300,7 @@ async function resolveRelease() {
   }
 }
 
-async function check({ force = false, prompt = false } = {}) {
+async function check({ prompt = false } = {}) {
   if (checking) return checking
   checking = (async () => {
     lastError = null
@@ -310,7 +310,14 @@ async function check({ force = false, prompt = false } = {}) {
       lastCheckAt = Date.now()
       const current = app.getVersion()
       const newer = compareVersions(release.version, current) > 0
-      if (!newer && !force) return { status: 'up-to-date', version: current, latest: release.version }
+      if (!newer) {
+        // Force only re-queries GitHub; it must never turn the already
+        // installed version into an update, which made manual checks and
+        // menu checks download/restart the app when no newer release existed.
+        if (ready && compareVersions(ready.version, current) <= 0) ready = null
+        if (downloading && compareVersions(downloading.version, current) <= 0) downloading = null
+        return { status: 'up-to-date', version: current, latest: release.version }
+      }
 
       if (ready && ready.version === release.version && ready.sha256 && fs.existsSync(ready.path)) {
         if (!prompt) return { status: 'ready', version: release.version, latest: release.version }
@@ -589,6 +596,10 @@ async function installLinux(entry) {
 
 async function install() {
   if (!ready) return { ok: false, message: 'No update is ready. Check for updates first.' }
+  if (compareVersions(ready.version, app.getVersion()) <= 0) {
+    ready = null
+    return { ok: false, message: 'Arcode is already up to date.' }
+  }
   const verified = await verifyReadyFile(ready)
   if (!verified.ok) {
     ready = null
@@ -647,8 +658,11 @@ function promptInstall(entry) {
 }
 
 function statusPayload() {
+  const current = app.getVersion()
+  const isNewer = (version) => compareVersions(version, current) > 0
   const stillExists = ready && ready.path && fs.existsSync(ready.path)
-  if (ready && !stillExists) ready = null
+  if (ready && (!stillExists || !isNewer(ready.version))) ready = null
+  if (downloading && !isNewer(downloading.version)) downloading = null
   if (ready) {
     return {
       ready: true,

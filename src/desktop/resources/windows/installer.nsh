@@ -53,9 +53,18 @@
   ${EndIf}
 !macroend
 
+!macro customInstall
+  ; Legacy bridge profile directory; the bridge host now keeps userData in %TEMP%.
+  RMDir /r "$APPDATA\Arcode Bridge"
+!macroend
+
 !macro customUnInstall
+  ; Remove the legacy bridge profile on every uninstall.
+  RMDir /r "$APPDATA\Arcode Bridge"
   ${IfNot} ${isUpdated}
     !insertmacro removeStagedUpdates $INSTDIR
+    ; Full uninstall: drop the Electron userData directory too.
+    RMDir /r "$APPDATA\ai.arcode.desktop.dev"
   ${EndIf}
 !macroend
 

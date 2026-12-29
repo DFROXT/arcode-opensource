@@ -258,34 +258,23 @@
     .acd-rpc-copyid:hover { background: rgba(255,255,255,.18); }
     @media (prefers-reduced-motion: reduce) { #acd-panel.open { animation: none; } }
 
-    /* GitHub auto-update button — animated pride stripes */
+    /* GitHub auto-update button (static - no animated rainbow/gradient loops) */
     #ui-btn-update {
       position: relative;
       display: inline-flex; align-items: center; gap: 6px;
       height: 30px; padding: 0 12px 0 9px;
       border: 0; border-radius: 8px;
-      color: #fff; font: inherit; font-size: 12px; font-weight: 700;
+      color: #f3f1ff; font: inherit; font-size: 12px; font-weight: 700;
       letter-spacing: .01em; line-height: 1; white-space: nowrap;
-      text-shadow: 0 1px 2px rgba(0, 0, 0, .45);
-      background: linear-gradient(100deg, #e40303 0%, #ff8c00 17%, #ffed00 33%, #008026 50%, #24408e 67%, #732982 83%, #e40303 100%);
-      background-size: 260% 100%;
-      animation: pride-stripes 3.4s linear infinite, pride-glow 2.6s ease-in-out infinite;
-      box-shadow: 0 0 0 1px rgba(255, 255, 255, .22) inset, 0 3px 10px rgba(228, 3, 3, .3), 0 0 12px rgba(115, 41, 130, .35);
+      background: #2a2a3d;
+      box-shadow: 0 0 0 1px rgba(255, 255, 255, .14) inset;
       overflow: hidden;
     }
-    #ui-btn-update::after {
-      content: "";
-      position: absolute; inset: 0;
-      background: linear-gradient(115deg, transparent 30%, rgba(255, 255, 255, .42) 50%, transparent 70%);
-      transform: translateX(-120%);
-      animation: pride-shine 2.8s ease-in-out infinite;
-      pointer-events: none;
-    }
-    #ui-btn-update:hover { filter: brightness(1.08) saturate(1.12); }
+    #ui-btn-update:hover { background: #33334a; }
     #ui-btn-update:active { transform: translateY(1px); }
-    #ui-btn-update[data-state="busy"] { cursor: wait; animation-duration: 1.2s, 1.4s; }
-    #ui-btn-update[data-state="ready"] { box-shadow: 0 0 0 2px #fff inset, 0 0 16px rgba(255, 237, 0, .75); }
-    #ui-btn-update[data-state="error"] { filter: saturate(.65); }
+    #ui-btn-update[data-state="busy"] { cursor: wait; }
+    #ui-btn-update[data-state="ready"] { background: #3a3550; box-shadow: 0 0 0 1px rgba(255, 255, 255, .32) inset; }
+    #ui-btn-update[data-state="error"] { background: #4a2836; }
     #ui-btn-update .acu-label { position: relative; z-index: 1; }
     #ui-btn-update .acu-ico {
       position: relative; z-index: 1;
@@ -293,23 +282,9 @@
       width: 16px; height: 16px; border-radius: 50%;
       background: rgba(0, 0, 0, .28); font-size: 11px; font-weight: 800;
     }
-    #ui-btn-update[data-state="busy"] .acu-ico { animation: pride-spin 1s linear infinite; }
-    @keyframes pride-stripes {
-      0% { background-position: 0% 50%; }
-      100% { background-position: 260% 50%; }
-    }
-    @keyframes pride-glow {
-      0%, 100% { box-shadow: 0 0 0 1px rgba(255, 255, 255, .22) inset, 0 3px 10px rgba(228, 3, 3, .3), 0 0 12px rgba(115, 41, 130, .3); }
-      50% { box-shadow: 0 0 0 1px rgba(255, 255, 255, .3) inset, 0 4px 12px rgba(255, 140, 0, .42), 0 0 18px rgba(36, 64, 142, .48); }
-    }
-    @keyframes pride-shine {
-      0%, 55% { transform: translateX(-120%); }
-      100% { transform: translateX(140%); }
-    }
-    @keyframes pride-spin { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
+    #ui-btn-update[data-state="busy"] .acu-ico { animation: acu-spin 1s linear infinite; }
+    @keyframes acu-spin { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
     @media (prefers-reduced-motion: reduce) {
-      #ui-btn-update { animation: none; background-position: 35% 50%; }
-      #ui-btn-update::after { animation: none; display: none; }
       #ui-btn-update[data-state="busy"] .acu-ico { animation: none; }
     }
   `;

@@ -10,8 +10,17 @@
 // the process bounded: this app only hosts the bridge HTTP server and its
 // engine child.
 import { app } from 'electron'
+import fs from 'node:fs'
+import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
+
+// Chromium writes a full profile/cache tree wherever userData points. This
+// host is a headless egress bridge with no user settings, so keep its profile
+// in %TEMP% instead of polluting %APPDATA%\Arcode Bridge.
+const bridgeUserData = path.join(os.tmpdir(), 'arcode-bridge')
+try { fs.mkdirSync(bridgeUserData, { recursive: true }) } catch {}
+app.setPath('userData', bridgeUserData)
 
 const here = path.dirname(fileURLToPath(import.meta.url))
 // Dynamic import() on Windows rejects bare drive-letter paths with

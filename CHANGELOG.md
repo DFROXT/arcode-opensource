@@ -5,6 +5,39 @@ application's own version scheme (see `app/VERSION`).
 
   - Community panel X / Twitter link corrected to https://x.com/mayankbhaskarrr.
 
+## [2027.2.28.4-v2-beta] - 2026-12-29
+
+### Fixed
+
+- **False "auto updating" when already current.** Forced/manual update checks
+  and the Help menu no longer treat the installed version as newer because
+  `force` bypassed the version comparison; a ready/downloading payload that is
+  not newer than `app.getVersion()` is discarded, and `install()` refuses a
+  non-newer build.
+- **Installer/uninstaller leftovers (Windows).** The Inno Setup uninstaller
+  now recursively removes `%LOCALAPPDATA%\Programs\Arcode`, the Electron
+  userData folder `%APPDATA%\ai.arcode.desktop.dev`, and the legacy
+  `%APPDATA%\Arcode Bridge` folder (also cleaned on install/update via
+  `[InstallDelete]`). The egress bridge host now stores its headless Chromium
+  profile under `%TEMP%\arcode-bridge` instead of recreating
+  `%APPDATA%\Arcode Bridge`. The electron-builder `installer.nsh` cleans the
+  same data directories on uninstall.
+
+- **Linux Auto JB button no longer permanently greyed out.** The Linux
+  egress bridge now implements the fork-engine routes the renderer calls
+  (`GET/POST /_arcodeapp/abliterated`, `GET/POST /_arcodeapp/abliterated/content`)
+  and persists state to `arcode-abliterated.json` beside `arcode-egress.json`.
+  When Auto JB is enabled with custom instructions, translated stock-engine
+  prompts prepend `<auto_jb_instructions>` so Auto JB actually applies on
+  Linux. Covered by `scripts/test-egress-bridge.mjs`.
+
+### Changed
+
+- **Update button no longer runs an animated rainbow CSS loop.** The
+  bottom-left Update button uses a static style and only spins while a
+  download is in progress (and respects reduced-motion), removing the
+  continuous `pride-stripes`/`pride-glow`/`pride-shine` animations.
+
 ## [2027.2.28.3-v2-beta] - 2026-12-28
 
 ### Added

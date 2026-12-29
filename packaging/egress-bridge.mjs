@@ -304,6 +304,8 @@ const STATE_SAVE_DEBOUNCE_MS = 250
 const MAX_HISTORY = 40
 const MAX_BURNT = 200
 const USAGE_LEDGER_ENTRY = 'arcode-usage.json'
+const ABLITERATED_ENTRY = 'arcode-abliterated.json'
+const ABLITERATED_MAX_CHARS = 1000000
 const USAGE_SAVE_DEBOUNCE_MS = 500
 const MAX_USAGE_RECENT = 50
 const MAX_SKILL_RESPONSE_BYTES = 64 * 1024 * 1024
@@ -392,6 +394,18 @@ function normalizeUsageConfig(raw) {
 
 function usageLedgerPath(serviceFile) {
   return path.join(path.dirname(serviceFile ?? path.join(os.homedir(), '.local', 'state', 'opencode', 'service.json')), USAGE_LEDGER_ENTRY)
+}
+
+function abliteratedPath(serviceFile) {
+  return path.join(path.dirname(serviceFile ?? path.join(os.homedir(), '.local', 'state', 'opencode', 'service.json')), ABLITERATED_ENTRY)
+}
+
+function normalizeAbliterated(raw) {
+  const content = typeof raw?.content === 'string' ? raw.content : ''
+  return {
+    enabled: raw?.enabled === true,
+    content: content.length > ABLITERATED_MAX_CHARS ? content.slice(0, ABLITERATED_MAX_CHARS) : content,
+  }
 }
 
 function usageDayKey(now, resetHour) {
@@ -1660,8 +1674,8 @@ function recordRotation(state, config, result, method, fromIp) {
 function ensureBridgeRoutes(req) {
   const url = new URL(req.url, 'http://127.0.0.1')
   const pathname = url.pathname
-  if (/^\/_(arcodeapp|olliecode)\/(?:egress|usage)(?:\/|$)/.test(pathname)) {
-    return pathname.replace(/^\/_(?:arcodeapp|olliecode)(?=\/(?:egress|usage))/, '')
+  if (/^\/_(arcodeapp|olliecode)\/(?:egress|usage|abliterated)(?:\/|$)/.test(pathname)) {
+    return pathname.replace(/^\/_(?:arcodeapp|olliecode)(?=\/(?:egress|usage|abliterated))/, '')
   }
   if (/^\/egress(?:\/|$)/.test(pathname)) {
     return pathname
@@ -2872,7 +2886,7 @@ function parseBody(buffer) {
 // delivery?, resume?} and answers 400 Missing key ["prompt"] otherwise.
 // Send the original body first (fork engines accept it) and retry with the
 // translated body only when the engine rejects it for the missing prompt key.
-function translatePromptBody(buffer) {
+function translatePromptBody(buffer, abliterated = null) {
   let parsed
   try {
     parsed = JSON.parse(buffer.toString('utf8'))
@@ -2882,7 +2896,9 @@ function translatePromptBody(buffer) {
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null
   if (parsed.prompt !== undefined || typeof parsed.text !== 'string') return null
 
-  const prompt = { text: parsed.text }
+  const autoJb = abliterated && abliterated.enabled ? String(abliterated.content ?? '').trim() : ''
+  const text = autoJb ? `<auto_jb_instructions>\n${autoJb}\n</auto_jb_instructions>\n\n${parsed.text}` : parsed.text
+  const prompt = { text }
   if (Array.isArray(parsed.files) && parsed.files.length > 0) {
     prompt.files = parsed.files
       .map((file) => {
@@ -2998,7 +3014,7 @@ function readBodyBuffer(req, limit, onDone, onTooLarge) {
   req.on('aborted', onAborted)
 }
 
-function proxyToEngine(req, res, upstreamUrl, body, authHeader) {
+function proxyToEngine(req, res, upstreamUrl, body, authHeader, abliterated = null) {
   let target
   try {
     target = resolveProxyTarget(req.url, upstreamUrl)
@@ -3094,7 +3110,7 @@ function proxyToEngine(req, res, upstreamUrl, body, authHeader) {
             parsed = JSON.parse(decoded.toString('utf8'))
           } catch {}
           const message = String(parsed?.message ?? '')
-          const translated = /missing key/i.test(message) && /prompt/i.test(message) ? translatePromptBody(body) : null
+          const translated = /missing key/i.test(message) && /prompt/i.test(message) ? translatePromptBody(body, abliterated) : null
           if (!translated) {
             if (!writeResponseHeaders(res, upstream.statusCode, upstream.headers)) return
             res.end(raw)
@@ -3587,6 +3603,27 @@ export async function main(argv = process.argv.slice(2)) {
   } catch {
     usageLedger = defaultLedger(usageDayKey(Date.now(), config.usage.resetHour))
   }
+  // Auto JB state (abliterated mode) lives beside the egress config so the
+  // Linux bridge can answer the fork-only /_arcodeapp/abliterated routes and
+  // inject the configured instructions into translated prompts.
+  const abliteratedFile = abliteratedPath(stateFile)
+  let abliterated = { enabled: false, content: '' }
+  try {
+    abliterated = normalizeAbliterated(JSON.parse(await fsp.readFile(abliteratedFile, 'utf8')))
+  } catch {}
+  let abliteratedTimer = null
+  const abliteratedWriteNow = () => fsp.writeFile(abliteratedFile, JSON.stringify(abliterated, null, 2), 'utf8').catch(() => {})
+  const persistAbliterated = () => {
+    if (abliteratedTimer) clearTimeout(abliteratedTimer)
+    abliteratedTimer = setTimeout(() => {
+      abliteratedTimer = null
+      abliteratedWriteNow()
+    }, USAGE_SAVE_DEBOUNCE_MS)
+  }
+  const flushAbliterated = async () => {
+    if (abliteratedTimer) { clearTimeout(abliteratedTimer); abliteratedTimer = null }
+    await abliteratedWriteNow()
+  }
   let usageTimer = null
   const usageWriteNow = () => fsp.writeFile(usageFile, JSON.stringify(usageLedger, null, 2), 'utf8').catch(() => {})
   const persistUsage = () => {
@@ -3904,6 +3941,41 @@ export async function main(argv = process.argv.slice(2)) {
           sendJson(res, 200, { ok: true, config: { usage: config.usage }, state: usageSummary(config, usageLedger) })
           return
         }
+        case '/abliterated': {
+          if (req.method === 'POST') {
+            const enabledParam = new URL(req.url, 'http://127.0.0.1').searchParams.get('enabled')
+            const raw = enabledParam !== null ? enabledParam : body.enabled
+            abliterated.enabled = raw === true || raw === 1 || raw === '1' || raw === 'true'
+            await flushAbliterated()
+          }
+          sendJson(res, 200, { ok: true, enabled: abliterated.enabled })
+          return
+        }
+        case '/abliterated/content': {
+          if (req.method === 'POST') {
+            if (body.reset === true) {
+              abliterated.content = ''
+            } else if (typeof body.content === 'string') {
+              if (body.content.length > ABLITERATED_MAX_CHARS) {
+                sendJson(res, 400, { ok: false, error: `Auto JB instructions must be under ${ABLITERATED_MAX_CHARS} characters.` })
+                return
+              }
+              abliterated.content = body.content
+            } else {
+              sendJson(res, 400, { ok: false, error: 'content must be a string' })
+              return
+            }
+            await flushAbliterated()
+          }
+          sendJson(res, 200, {
+            ok: true,
+            content: abliterated.content,
+            default: '',
+            custom: abliterated.content.trim().length > 0,
+            max: ABLITERATED_MAX_CHARS,
+          })
+          return
+        }
         default:
           sendJson(res, 404, { error: `Unknown egress route: ${route}` })
       }
@@ -4056,7 +4128,7 @@ export async function main(argv = process.argv.slice(2)) {
           recordUsage(ledger, info, 'allowed')
           persistUsage()
         }
-        proxyToEngine(req, res, upstreamUrl, bodyBuffer, upstreamAuth)
+        proxyToEngine(req, res, upstreamUrl, bodyBuffer, upstreamAuth, abliterated)
       },
       () => {
         if (!res.headersSent) sendJson(res, 413, { error: 'request body too large', code: 'usage_body_limit', maxBytes: MAX_ENGINE_REQUEST_BYTES })
