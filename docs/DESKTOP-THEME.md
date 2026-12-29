@@ -88,7 +88,11 @@ palette falls back to `matugen color hex` seeded from the theme's accent.
 The extracted palette is cached at
 `${XDG_DATA_HOME:-~/.local/share}/opencode/matugen-palette.json` so the app
 starts with the last Matugen colours immediately and refreshes from the live
-wallpaper whenever `matugen` is active.
+wallpaper whenever `matugen` is active. The main process also watches the
+wallpaper state file (`fs.watchFile`, 1.5 s poll, 600 ms debounce): changing
+the wallpaper recomputes the palette and pushes `arcode:matugen-palette-changed`
+to every window, updating the app and chat in real time. If a desktop sync was
+previously run, the GTK/Qt files are refreshed from the new wallpaper too.
 
 ## Requirements
 

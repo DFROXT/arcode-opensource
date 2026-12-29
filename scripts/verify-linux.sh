@@ -190,6 +190,9 @@ if [ -n "$app" ]; then
        && grep -q 'arcode:desktop-theme-palette' "$app/desktop-pkg/out/main/index.js" \
        && grep -q 'desktopThemeApply' "$app/desktop-pkg/out/preload/index.cjs" \
        && grep -q 'desktopThemePalette' "$app/desktop-pkg/out/preload/index.cjs" \
+       && grep -q 'arcode:matugen-palette-changed' "$app/desktop-pkg/out/main/index.js" \
+       && grep -q 'arcode:matugen-palette-changed' "$app/desktop-pkg/out/preload/index.cjs" \
+       && grep -q 'arcode:matugen-palette-changed' "$app"/desktop-pkg/out/renderer/assets/main-*.js \
        && grep -q "process.platform===\`linux\`" "$app/desktop-pkg/out/main/index.js" \
        && grep -q '/Linux/i.test(navigator.userAgent)' "$app"/desktop-pkg/out/renderer/assets/main-*.js; then
         pass 'Linux-only desktop theme palettes wired (main/preload/renderer)'
