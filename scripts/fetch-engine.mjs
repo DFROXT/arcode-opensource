@@ -19,8 +19,14 @@
 //   node scripts/fetch-engine.mjs --target <dir> --arch arm64
 //   node scripts/fetch-engine.mjs --target <dir> --from /usr/local/bin/opencode
 //   node scripts/fetch-engine.mjs --target <dir> --source npm --version 1.19.6
+//   node scripts/fetch-engine.mjs --target <dir> --cache /path/to/cache
 //   node scripts/fetch-engine.mjs --target <dir> --check     # exit 1 if absent
 //   node scripts/fetch-engine.mjs --target <dir> --dry-run
+//
+// Resolved binaries are cached per version (default vendor/engine-cache, or
+// ARCODE_ENGINE_CACHE). A cached binary for the exact upstream version is
+// reused without downloading the archive again; --no-cache or the cache
+// miss path re-fetches. --force still re-downloads and refreshes the entry.
 //
 // Exit codes: 0 resolved (or already present), 1 not resolved, 2 usage error.
 
@@ -52,7 +58,11 @@ export function githubReleaseEndpoint(version) {
 
 function usage(code = 2) {
   const text = fs.readFileSync(fileURLToPath(import.meta.url), 'utf8')
-  const lines = text.split('\n').slice(1, 26).map((l) => l.replace(/^\/\/ ?/, ''))
+  const lines = []
+  for (const line of text.split('\n').slice(1)) {
+    if (!line.startsWith('//')) break
+    lines.push(line.replace(/^\/\/ ?/, ''))
+  }
   console.error(lines.join('\n').trim())
   process.exit(code)
 }
@@ -69,6 +79,8 @@ function parseArgs(argv) {
     dryRun: false,
     json: false,
     force: false,
+    cache: '',
+    noCache: false,
   }
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i]
@@ -92,6 +104,8 @@ function parseArgs(argv) {
       case '--dry-run': opts.dryRun = true; break
       case '--json': opts.json = true; break
       case '--force': opts.force = true; break
+      case '--cache': opts.cache = next(); break
+      case '--no-cache': opts.noCache = true; break
       case '-h':
       case '--help': usage(0); break
       default:
@@ -149,6 +163,55 @@ async function hashFile(file, algorithm, encoding) {
     stream.on('end', resolve)
   })
   return hash.digest(encoding)
+}
+
+function cacheDir() {
+  return opts.cache || process.env.ARCODE_ENGINE_CACHE || path.join(repo, 'vendor', 'engine-cache')
+}
+
+function cacheEntry(key) {
+  const tag = `opencode-cli-${key}-linux-${opts.arch}${isMusl() ? '-musl' : ''}`
+  return path.join(cacheDir(), tag)
+}
+
+// A cache entry is only trusted when the recorded sha256 still matches the
+// bytes on disk. A missing or corrupt entry falls through to a fresh fetch.
+async function readCache(key) {
+  if (opts.noCache || opts.force) return null
+  const file = cacheEntry(key)
+  try {
+    const meta = JSON.parse(await fsp.readFile(`${file}.json`, 'utf8'))
+    if (!meta?.sha256) return null
+    const actual = await sha256(file)
+    if (actual !== meta.sha256) {
+      log(`  cache:  corrupt entry for ${key}, refetching`)
+      return null
+    }
+    return { ...meta, file }
+  } catch {
+    return null
+  }
+}
+
+async function writeCache(key, binary, meta) {
+  if (opts.noCache) return null
+  const file = cacheEntry(key)
+  try {
+    await fsp.mkdir(path.dirname(file), { recursive: true })
+    const tmp = `${file}.part`
+    await fsp.copyFile(binary, tmp)
+    await fsp.rename(tmp, file)
+    const digest = await sha256(file)
+    await fsp.writeFile(
+      `${file}.json`,
+      `${JSON.stringify({ ...meta, arch: opts.arch, sha256: digest }, null, 2)}\n`,
+      'utf8',
+    )
+    return digest
+  } catch (err) {
+    log(`  cache:  write failed (${err.message}); continuing`)
+    return null
+  }
 }
 
 async function verifyDist(file, dist, label) {
@@ -276,13 +339,29 @@ function readBinaryVersion(binary) {
 async function resolveNpm() {
   const tag = platformTag()
   log(`  npm: ${tag}`)
+  const pinned = String(opts.version || '').trim()
+  if (pinned) {
+    const cached = await readCache(`npm-${tag}-${pinned}`)
+    if (cached) {
+      log(`  cache:  hit ${path.relative(repo, cached.file)}`)
+      return { binary: cached.file, version: pinned, origin: `cache:npm:${tag}@${pinned}` }
+    }
+  }
   const metaRes = await fetch(`${REGISTRY}/${tag}`, {
     headers: { 'user-agent': 'arcode-opensource/fetch-engine', accept: 'application/json' },
   })
   if (!metaRes.ok) throw new Error(`npm: HTTP ${metaRes.status} for ${tag}`)
   const meta = await metaRes.json()
-  const version = opts.version || meta['dist-tags']?.latest
+  const version = pinned || meta['dist-tags']?.latest
   if (!version) throw new Error(`npm: no dist-tags.latest for ${tag}`)
+
+  const key = `npm-${tag}-${version}`
+  const cached = await readCache(key)
+  if (cached) {
+    log(`  cache:  hit ${path.relative(repo, cached.file)}`)
+    return { binary: cached.file, version, origin: `cache:npm:${tag}@${version}` }
+  }
+
   const entry = meta.versions?.[version]
   if (!entry?.dist?.tarball) throw new Error(`npm: no tarball for ${tag}@${version}`)
 
@@ -295,6 +374,7 @@ async function resolveNpm() {
     const binary = extractBinary(archive, work, (name) => name === 'opencode' || name === ENGINE_NAME)
     const copy = path.join(work, ENGINE_NAME)
     await fsp.copyFile(binary, copy)
+    await writeCache(key, copy, { version, origin: `npm:${tag}@${version}` })
     // main() installs from here, then removes `work`.
     return { binary: copy, version, origin: `npm:${tag}@${version}`, cleanup: work }
   } catch (err) {
@@ -306,6 +386,16 @@ async function resolveNpm() {
 async function resolveGithub() {
   const version = String(opts.version ?? '').trim().replace(/^v/i, '')
   log(`  github: sst/opencode ${version ? `v${version}` : 'latest release'}`)
+
+  // A pinned version already on disk needs no network at all.
+  if (version) {
+    const pinnedCached = await readCache(`github-v${version}`)
+    if (pinnedCached) {
+      log(`  cache:  hit ${path.relative(repo, pinnedCached.file)}`)
+      return { binary: pinnedCached.file, version, origin: `cache:github:v${version}` }
+    }
+  }
+
   const res = await fetch(githubReleaseEndpoint(version), {
     headers: {
       'user-agent': 'arcode-opensource/fetch-engine',
@@ -314,21 +404,39 @@ async function resolveGithub() {
   })
   if (!res.ok) throw new Error(`github: HTTP ${res.status}`)
   const release = await res.json()
+  const tagName = String(release.tag_name || '').replace(/^v/, '')
+  const releaseVersion = tagName || version || '0.0.0-github'
+  const key = `github-v${releaseVersion}`
+
+  // Cache key follows the upstream tag: a newer release misses and downloads,
+  // the same release is reused without touching the archive asset.
+  const cached = await readCache(key)
+  if (cached) {
+    log(`  cache:  hit ${path.relative(repo, cached.file)}`)
+    return { binary: cached.file, version: cached.version || releaseVersion, origin: `cache:github:v${releaseVersion}` }
+  }
+
   const wanted = `opencode-linux-${opts.arch}.tar.gz`
   const asset = (release.assets || []).find((a) => a.name === wanted)
   if (!asset) throw new Error(`github: no asset named ${wanted} in ${release.tag_name}`)
 
   const work = await fsp.mkdtemp(path.join(os.tmpdir(), 'arcode-engine-'))
-  const archive = path.join(work, wanted)
-  await download(asset.browser_download_url, archive, wanted)
-  const binary = extractBinary(archive, work, (name) => name === 'opencode' || name === ENGINE_NAME)
-  const copy = path.join(work, ENGINE_NAME)
-  await fsp.copyFile(binary, copy)
-  return {
-    binary: copy,
-    version: String(release.tag_name || '').replace(/^v/, '') || '0.0.0-github',
-    origin: `github:${release.tag_name}`,
-    cleanup: work,
+  try {
+    const archive = path.join(work, wanted)
+    await download(asset.browser_download_url, archive, wanted)
+    const binary = extractBinary(archive, work, (name) => name === 'opencode' || name === ENGINE_NAME)
+    const copy = path.join(work, ENGINE_NAME)
+    await fsp.copyFile(binary, copy)
+    await writeCache(key, copy, { version: releaseVersion, tag: release.tag_name, origin: `github:${release.tag_name}` })
+    return {
+      binary: copy,
+      version: releaseVersion,
+      origin: `github:${release.tag_name}`,
+      cleanup: work,
+    }
+  } catch (err) {
+    fs.rmSync(work, { recursive: true, force: true })
+    throw err
   }
 }
 

@@ -20,6 +20,7 @@
 # Environment:
 #   ARCODE_ELECTRON_CACHE   directory holding electron-v<ver>-linux-<arch>.zip
 #   ARCODE_ELECTRON_MIRROR  base URL for the release download
+#   ARCODE_ENGINE_CACHE     directory caching opencode-cli per upstream version
 #   ARCODE_SKIP_DOWNLOAD=1  fail instead of downloading Electron
 set -euo pipefail
 
@@ -59,7 +60,7 @@ while [ $# -gt 0 ]; do
         --engine-version) engine_version=${2:?--engine-version needs a value}; shift 2 ;;
         --engine-from) engine_from=${2:?--engine-from needs a path}; shift 2 ;;
         --engine-source) engine_source=${2:?--engine-source needs a value}; shift 2 ;;
-        -h|--help) sed -n '2,22p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0 ;;
+        -h|--help) sed -n '2,23p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0 ;;
         *) printf 'build-linux: unknown argument: %s\n' "$1" >&2; exit 2 ;;
     esac
 done
@@ -181,8 +182,12 @@ if [ "$skip_engine" -eq 1 ]; then
 else
     # The shell spawns desktop-pkg/resources/opencode-cli and dies with ENOENT
     # when it is absent, so resolving it is part of a correct build, not an
-    # optional extra.
-    engine_args=(--target "$out/desktop-pkg/resources" --arch "$arch")
+    # optional extra. Resolved binaries are cached per upstream version, so a
+    # rebuild for the same version reuses the cached binary instead of
+    # downloading the release again.
+    engine_cache=${ARCODE_ENGINE_CACHE:-$repo/vendor/engine-cache}
+    printf '  cache:   %s\n' "$engine_cache"
+    engine_args=(--target "$out/desktop-pkg/resources" --arch "$arch" --cache "$engine_cache")
     # Linux releases default to the verified official v2.6.7 engine. An explicit
     # --engine-from/source/version still overrides this pin.
     if [ -z "$engine_from" ] && [ -z "$engine_source" ] && [ -z "$engine_version" ]; then
