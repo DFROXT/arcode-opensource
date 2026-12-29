@@ -59,7 +59,8 @@ const REQUIRED = [
   'src/desktop/out/main/arcode-discord-ipc.js',
   'src/desktop/out/main/arcode-discord-presence.js',
   'src/desktop/out/preload/index.cjs', 'src/desktop/out/renderer/index.html',
-  '.github/workflows/ci.yml', '.github/workflows/linux.yml',
+  '.github/workflows/ci.yml', '.github/workflows/linux.yml', '.github/workflows/android.yml',
+  'android/README.md', 'android/app/build.gradle.kts', 'android/gradlew',
 ]
 
 const args = process.argv.slice(2)
