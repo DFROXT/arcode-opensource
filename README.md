@@ -534,7 +534,8 @@ Nothing here is shipped yet — this is the roadmap, not a changelog entry.
 | [`packaging/stock-engine-service.js`](packaging/stock-engine-service.js) | Stock-engine service shim |
 | [`launcher/linux/arcode`](launcher/linux/arcode) | POSIX launcher |
 | [`installer/`](installer/linux/install.sh) | Inno Setup definition + Linux installer, `.desktop`, AppStream |
-| [`.github/workflows/`](.github/workflows/linux.yml) | `ci.yml` + `linux.yml` |
+| [`android/`](android/README.md) | Native Kotlin + Jetpack Compose Android port (Gradle project) |
+| [`.github/workflows/`](.github/workflows/linux.yml) | `ci.yml` + `linux.yml` + `android.yml` |
 | [`docs/`](docs/BUILDING-LINUX.md) | Documentation and assets |
 
 ---
