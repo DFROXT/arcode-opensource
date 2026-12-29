@@ -107,6 +107,11 @@ for rel in \
     'installer/linux/ai.arcode.desktop' \
     'installer/linux/ai.arcode.desktop.metainfo.xml' \
     'installer/linux/install.sh' \
+    'packaging/matugen/apply.sh' \
+    'packaging/matugen/templates/gtk-3.0/gtk.css' \
+    'packaging/matugen/templates/gtk-4.0/gtk.css' \
+    'packaging/matugen/templates/kde/colors' \
+    'packaging/matugen/templates/qt6ct/colors.conf' \
     'scripts/build-linux.sh' \
     'scripts/verify-linux.sh' \
     'scripts/package-release-linux.sh'; do
@@ -126,12 +131,17 @@ if [ -n "$app" ]; then
         'desktop-pkg/out/main/index.js' \
         'desktop-pkg/out/preload/index.cjs' \
         'desktop-pkg/out/renderer/index.html' \
-        'desktop-pkg/resources/opencode-cli.version'; do
+        'desktop-pkg/resources/opencode-cli.version' \
+        'matugen/apply.sh' \
+        'matugen/templates/gtk-3.0/gtk.css' \
+        'matugen/templates/gtk-4.0/gtk.css' \
+        'matugen/templates/kde/colors' \
+        'matugen/templates/qt6ct/colors.conf'; do
         if [ -e "$app/$rel" ]; then pass "present: $rel"; else fail "missing: $rel"; fi
     done
 
     section 'Executable bits'
-    for rel in 'arcode' 'electron/electron'; do
+    for rel in 'arcode' 'electron/electron' 'matugen/apply.sh'; do
         if [ -x "$app/$rel" ]; then pass "executable: $rel"
         elif [ -e "$app/$rel" ]; then fail "not executable: $rel"
         else skip "absent: $rel"; fi
@@ -141,8 +151,55 @@ if [ -n "$app" ]; then
     if command -v sh >/dev/null 2>&1; then
         if sh -n "$app/arcode" 2>/dev/null; then pass 'launcher parses under sh'
         else fail 'launcher does not parse under sh'; fi
+        if [ -f "$app/matugen/apply.sh" ]; then
+            if sh -n "$app/matugen/apply.sh" 2>/dev/null; then pass 'matugen apply.sh parses under sh'
+            else fail 'matugen apply.sh does not parse under sh'; fi
+        fi
     else
         skip 'sh not found'
+    fi
+
+    section 'Desktop theme kit'
+    theme_apply=$repo/packaging/matugen/apply.sh
+    if [ -f "$theme_apply" ]; then
+        if command -v sh >/dev/null 2>&1 && sh -n "$theme_apply" 2>/dev/null; then
+            pass 'packaging/matugen/apply.sh parses under sh'
+        fi
+    fi
+    for tpl in gtk-3.0/gtk.css gtk-4.0/gtk.css kde/colors qt6ct/colors.conf; do
+        tf=$repo/packaging/matugen/templates/$tpl
+        if [ ! -f "$tf" ]; then
+            fail "template missing: $tpl"
+        elif ! grep -q '{{colors\.' "$tf"; then
+            fail "template has no matugen colours: $tpl"
+        elif ! grep -q 'arcode-matugen' "$tf"; then
+            fail "template has no arcode-matugen marker: $tpl"
+        else
+            pass "template ready: $tpl"
+        fi
+    done
+    qt_tpl=$repo/packaging/matugen/templates/qt6ct/colors.conf
+    if [ -f "$qt_tpl" ]; then
+        for key in active_colors disabled_colors inactive_colors; do
+            n=$(grep "^$key=" "$qt_tpl" | grep -o '{{colors\.' | wc -l)
+            if [ "$n" -eq 22 ]; then pass "qt6ct $key has 22 QPalette roles"
+            else fail "qt6ct $key has $n roles (want 22)"; fi
+        done
+    fi
+    if grep -q 'arcode:desktop-theme-apply' "$app/desktop-pkg/out/main/index.js" \
+       && grep -q 'arcode:desktop-theme-palette' "$app/desktop-pkg/out/main/index.js" \
+       && grep -q 'desktopThemeApply' "$app/desktop-pkg/out/preload/index.cjs" \
+       && grep -q 'desktopThemePalette' "$app/desktop-pkg/out/preload/index.cjs" \
+       && grep -q "process.platform===\`linux\`" "$app/desktop-pkg/out/main/index.js" \
+       && grep -q '/Linux/i.test(navigator.userAgent)' "$app"/desktop-pkg/out/renderer/assets/main-*.js; then
+        pass 'Linux-only desktop theme palettes wired (main/preload/renderer)'
+    else
+        fail 'Linux-only desktop theme palette wiring missing in staged tree'
+    fi
+    if command -v matugen >/dev/null 2>&1; then
+        pass "matugen on PATH ($(matugen --version 2>/dev/null | head -n1))"
+    else
+        skip 'matugen not installed; runtime theming unavailable in this build host'
     fi
 
     section 'Engine integrity'

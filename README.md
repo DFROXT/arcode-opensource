@@ -135,7 +135,8 @@ session workspace, `Connected` model handshake and a streamed reply.*
 | 🤖 | **AI sessions** | OpenCode engine wired into the desktop shell — streaming replies, tool calls, session history, model switching. |
 | 💻 | **Terminal** | Ghostty web terminal backed by `@lydell/node-pty` — tabs, splits, full ANSI colour. |
 | 📄 | **Document previews** | In-app preview and edit for `.docx`, `.xlsx` and `.pptx`, rendered with bundled WebAssembly engines. |
-| 🎨 | **25 themes** | 17 dark and 8 light palettes — Aurora, Graphite, Ink, Lagoon, Neon, Vapor, Midnight, Phosphor, Paper, Sakura, Porcelain and more. |
+| 🎨 | **25 themes + 3 Linux desktop palettes** | 17 dark and 8 light palettes plus Linux-only Matugen, GTK and Qt desktop themes — see [`docs/DESKTOP-THEME.md`](docs/DESKTOP-THEME.md). |
+| 🖥️ | **Matugen desktop theme (Linux)** | Syncs the active Arcode palette into GTK 3/4, KDE/Qt and Qt6CT — see [`docs/DESKTOP-THEME.md`](docs/DESKTOP-THEME.md). |
 | 🔀 | **Diff & Git** | Integrated diff viewer and Git status inside the workspace. |
 | 🛡️ | **Egress Shield** | Bridge-backed egress actions (Tor, WireProxy, warp, harvest) on `/_arcodeapp/*` routes, with prefix fallback when an engine speaks the legacy route. |
 | 🛡️ | **Usage limits** | Local prompt ledger with daily request/token caps and per-session caps, enforced by the bridge (`/_arcodeapp/usage*`) - see [`docs/USAGE-LIMITS.md`](docs/USAGE-LIMITS.md). |
@@ -157,6 +158,7 @@ nothing needs root.
 - **[`scripts/verify-linux.sh`](scripts/verify-linux.sh)** mirrors `verify.ps1` for the Linux layout — launcher `sh -n`, exec bits, engine hash, desktop entry, AppStream id, engine/chunk pairing.
 - **[`scripts/package-release-linux.sh`](scripts/package-release-linux.sh)** produces `.tar.gz`, optional `.deb` and optional `.AppImage`, and merges checksums into `release/SHA256SUMS.txt`.
 - **[`installer/linux/`](installer/linux/install.sh)** adds a rootless installer, uninstaller path, `ai.arcode.desktop` entry, hicolor 32–256 icons, and AppStream metadata.
+- **[`packaging/matugen/`](packaging/matugen/apply.sh)** ships the Matugen GTK 3/4 + KDE/Qt + Qt6CT theme kit (`arcode --sync-desktop-theme`); backed up with `--restore`, documented in [`docs/DESKTOP-THEME.md`](docs/DESKTOP-THEME.md).
 - **[`.github/workflows/linux.yml`](.github/workflows/linux.yml)** runs source checks on `ubuntu-24.04` and builds the x64 tarball in CI.
 - Docs: [`docs/BUILDING-LINUX.md`](docs/BUILDING-LINUX.md), [`docs/INSTALL-LINUX.md`](docs/INSTALL-LINUX.md).
 

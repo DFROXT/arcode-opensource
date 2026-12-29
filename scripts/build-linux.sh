@@ -208,8 +208,13 @@ rm -rf -- "$out/tor-prompt"
 mkdir -p -- "$out/tor-prompt"
 install -m 644 -- "$repo/launcher/linux/tor-prompt/package.json" \
     "$repo/launcher/linux/tor-prompt/main.cjs" "$out/tor-prompt/"
+rm -rf -- "$out/matugen"
+mkdir -p -- "$out/matugen"
+cp -R -- "$repo/packaging/matugen/." "$out/matugen/"
+chmod 755 -- "$out/matugen/apply.sh"
 printf '%s\n' "$app_version" > "$out/VERSION"
 printf '  launcher: %s\n' "$out/arcode"
+printf '  desktop theme: %s\n' "$out/matugen/apply.sh"
 
 # --- 5. Arcode default app ---------------------------------------------------
 step 5/7 'Installing Arcode default app'

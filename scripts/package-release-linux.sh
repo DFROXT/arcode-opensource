@@ -73,6 +73,9 @@ if [ "$want_deb" -eq 1 ]; then
 
     cp -a -- "$app/." "$root/opt/arcode/"
     ln -s /opt/arcode/arcode "$root/usr/bin/arcode"
+    if [ -x "$app/matugen/apply.sh" ]; then
+        ln -s /opt/arcode/matugen/apply.sh "$root/usr/bin/arcode-theme"
+    fi
     install -m 644 -- installer/linux/ai.arcode.desktop \
         "$root/usr/share/applications/ai.arcode.desktop"
     install -m 644 -- installer/linux/ai.arcode.desktop.metainfo.xml \
@@ -150,6 +153,9 @@ if [ "$want_appimage" -eq 1 ]; then
                  "$root/usr/share/icons/hicolor/256x256/apps"
     cp -a -- "$app/." "$root/usr/bin/arcode-app/"
     ln -s ../bin/arcode-app/arcode "$root/usr/bin/arcode"
+    if [ -x "$app/matugen/apply.sh" ]; then
+        ln -s arcode-app/matugen/apply.sh "$root/usr/bin/arcode-theme"
+    fi
     ln -s usr/bin/arcode-app/desktop-pkg/resources/icons/128x128@2x.png "$root/arcode.png"
     [ -f "$app/desktop-pkg/resources/icons/128x128@2x.png" ] && install -m 644 -- \
         "$app/desktop-pkg/resources/icons/128x128@2x.png" \

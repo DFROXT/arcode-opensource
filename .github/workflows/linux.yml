@@ -20,9 +20,12 @@ jobs:
 
       - name: Shell syntax
         run: |
-          for f in launcher/linux/arcode scripts/*.sh installer/linux/*.sh; do
+          for f in launcher/linux/arcode scripts/*.sh installer/linux/*.sh packaging/matugen/apply.sh; do
             sh -n "$f" 2>/dev/null || bash -n "$f"
           done
+
+      - name: Matugen GTK/Qt theme kit (static checks; render skips without matugen)
+        run: bash scripts/test-matugen-theme.sh
 
       - name: Patch tool reports the source bundle is already patched
         run: node scripts/apply-opensource-patch.mjs src/desktop --check --json
