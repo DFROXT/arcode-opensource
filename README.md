@@ -335,6 +335,24 @@ bash scripts/package-release-linux.sh --deb        # .deb (needs dpkg-deb)
 bash scripts/package-release-linux.sh --appimage   # .AppImage (needs appimagetool)
 ```
 
+### Android (beta)
+
+A native Kotlin + Jetpack Compose port lives in [`android/`](android/README.md)
+(Android 7.0 / API 24+). The [`android` workflow](.github/workflows/android.yml)
+runs the unit tests, builds both APKs, and publishes them to GitHub Releases on
+a `v*-android` tag or a manual `workflow_dispatch`:
+
+| File | Use it for |
+| --- | --- |
+| `arcode-android-release.apk` | Daily install — `adb install arcode-android-release.apk` |
+| `arcode-android-debug.apk` | Debug build with inspection tooling |
+| `SHA256SUMS.txt` | Verify the download |
+
+It ships the workspace browser, editor, diff view, git tools, terminal, chat
+(OpenCode server + direct provider keys in Android Keystore), LAN endpoint
+scanner, LiteRT-LM on-device models, and all 36 Arcode themes. Build locally
+with `cd android && ./gradlew :app:testDebugUnitTest :app:assembleDebug`.
+
 ---
 
 ## Quick start

@@ -3,6 +3,20 @@
 All notable changes to Arcode are documented here. Versions follow the
 application's own version scheme (see `app/VERSION`).
 
+## [Unreleased]
+
+### Added — Android port
+
+- **Arcode for Android.** Native Kotlin + Jetpack Compose port under
+  `android/` (Android 7.0 / API 24+): workspace browser, editor, diff view,
+  git tools (JGit), terminal, chat with OpenCode server + direct provider
+  client, LAN endpoint scanner, LiteRT-LM on-device models, and all 36
+  Arcode themes. Built from the community prototype in PR #36.
+- **Android CI workflow.** `.github/workflows/android.yml` runs the unit
+  tests, builds the debug and release APKs with SDK 37 / build-tools 37.0.0,
+  and publishes them with `SHA256SUMS.txt` to a GitHub Release on a
+  `v*-android` tag or a manual `workflow_dispatch`.
+
 ## [2027.2.28.4-v2-beta] - 2026-12-29
 
 ### Fixed

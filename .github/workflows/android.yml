@@ -6,11 +6,19 @@ on:
     paths:
       - 'android/**'
       - '.github/workflows/android.yml'
+    tags:
+      - 'v*-android'
   pull_request:
     paths:
       - 'android/**'
       - '.github/workflows/android.yml'
   workflow_dispatch:
+    inputs:
+      release_tag:
+        description: 'Release tag to publish the APKs under (creates the release when missing)'
+        required: false
+        type: string
+        default: ''
 
 permissions:
   contents: read
@@ -55,3 +63,52 @@ jobs:
         with:
           name: arcode-android-apks
           path: artifacts/
+
+  publish:
+    needs: build
+    if: >-
+      startsWith(github.ref, 'refs/tags/') ||
+      (github.event_name == 'workflow_dispatch' && inputs.release_tag != '')
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: arcode-android-apks
+          path: artifacts
+
+      - name: Publish Android release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.release_tag || github.ref_name }}
+        run: |
+          set -euo pipefail
+          ls -la artifacts
+          cat artifacts/SHA256SUMS.txt
+          notes_file="$(mktemp)"
+          {
+            echo "# Arcode Android ${RELEASE_TAG}"
+            echo
+            echo "Native Kotlin + Jetpack Compose port of Arcode for Android 7.0+ (API 24+)."
+            echo
+            echo "- Debug APK: \`arcode-android-debug.apk\`"
+            echo "- Release APK (signed with the debug key): \`arcode-android-release.apk\`"
+            echo "- Verify: \`sha256sum -c SHA256SUMS.txt\`"
+            echo
+            echo "## Features"
+            echo
+            echo "- Local workspace browser, editor, diff view, git status/diff, terminal, and chat UI"
+            echo "- Direct OpenAI-compatible provider calls with your own API key (stored in Android Keystore)"
+            echo "- OpenCode server client + local endpoint scanner"
+            echo "- On-device LiteRT-LM engine (Gemma 3 1B and other .litertlm models)"
+            echo "- All 36 Arcode color themes"
+            echo
+            echo "Requires Android 7.0 (API 24) or newer. Install with \`adb install arcode-android-release.apk\`."
+          } > "$notes_file"
+          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            gh release upload "$RELEASE_TAG" artifacts/arcode-android-debug.apk artifacts/arcode-android-release.apk artifacts/SHA256SUMS.txt --clobber
+          else
+            gh release create "$RELEASE_TAG" artifacts/arcode-android-debug.apk artifacts/arcode-android-release.apk artifacts/SHA256SUMS.txt \
+              --title "Arcode Android ${RELEASE_TAG}" --notes-file "$notes_file"
+          fi
