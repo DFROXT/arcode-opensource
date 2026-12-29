@@ -5,10 +5,11 @@
 # produces) into a prefix, wires the launcher, icons, desktop entry and
 # AppStream metadata. No root required for the default user-local prefix.
 #
-#   ./installer/linux/install.sh                  # ~/.local, from build/linux/arcode
-#   ./installer/linux/install.sh --from app       # install an existing tree
-#   ./installer/linux/install.sh --system         # /usr/local (needs root)
-#   ./installer/linux/install.sh --no-desktop     # CLI only, no menu entry
+#   ./installer/linux/install.sh                     # ~/.local, from build/linux/arcode
+#   ./installer/linux/install.sh --from app          # install an existing tree
+#   ./installer/linux/install.sh --system            # /usr/local (needs root)
+#   ./installer/linux/install.sh --no-desktop        # CLI only, no menu entry
+#   ./installer/linux/install.sh --desktop-theme     # also sync GTK/Qt (Matugen)
 #   ./installer/linux/install.sh --uninstall
 set -euo pipefail
 
@@ -18,6 +19,7 @@ repo=$(cd -- "$here/../.." && pwd)
 prefix=${PREFIX:-$HOME/.local}
 source_dir=
 desktop=1
+desktop_theme=0
 dry_run=0
 mode=install
 
@@ -27,10 +29,11 @@ while [ $# -gt 0 ]; do
         --from) source_dir=${2:?--from needs a path}; shift 2 ;;
         --system) prefix=/usr/local; shift ;;
         --no-desktop) desktop=0; shift ;;
+        --desktop-theme) desktop_theme=1; shift ;;
         --dry-run) dry_run=1; shift ;;
         --uninstall) mode=uninstall; shift ;;
         -h|--help)
-            sed -n '2,14p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+            sed -n '2,13p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
             exit 0
             ;;
         *) printf 'install.sh: unknown argument: %s\n' "$1" >&2; exit 2 ;;
@@ -49,12 +52,16 @@ run() {
     fi
 }
 
+theme_target=$prefix/bin/arcode-theme
+
 remove_paths() {
     if [ "$dry_run" -eq 1 ]; then
-        printf '  would remove: %s\n' "$bin_target $share/applications/ai.arcode.desktop $share/metainfo/ai.arcode.desktop.metainfo.xml $app_target"
+        printf '  would remove: %s %s %s %s %s\n' "$bin_target" "$theme_target" \
+            "$share/applications/ai.arcode.desktop" \
+            "$share/metainfo/ai.arcode.desktop.metainfo.xml" "$app_target"
         return
     fi
-    rm -f -- "$bin_target" \
+    rm -f -- "$bin_target" "$theme_target" \
              "$share/applications/ai.arcode.desktop" \
              "$share/metainfo/ai.arcode.desktop.metainfo.xml"
     for size in 32 64 128 256; do
@@ -169,6 +176,9 @@ fi
 
 # --- launcher ----------------------------------------------------------------
 run ln -sfn -- "../lib/arcode/arcode" "$bin_target"
+if [ -f "$source_dir/matugen/apply.sh" ]; then
+    run ln -sfn -- "../lib/arcode/matugen/apply.sh" "$theme_target"
+fi
 
 if [ "$desktop" -eq 1 ]; then
     run mkdir -p -- "$share/applications" "$share/metainfo" \
@@ -196,7 +206,19 @@ if [ "$desktop" -eq 1 ]; then
     fi
 fi
 
+if [ "$desktop_theme" -eq 1 ]; then
+    printf '\nDesktop theme (Matugen -> GTK + Qt)\n'
+    if [ "$dry_run" -eq 1 ]; then
+        printf '  would: %s\n' "$theme_target"
+    elif ! command -v matugen >/dev/null 2>&1; then
+        printf '  matugen not found on PATH; run %s after installing it\n' "$theme_target"
+    else
+        "$theme_target" --quiet || printf '  theme sync failed; run %s for details\n' "$theme_target" >&2
+    fi
+fi
+
 printf '\nInstalled. Launch with: %s\n' "$bin_target"
+printf 'Desktop theme: %s --help (or: arcode --sync-desktop-theme)\n' "$theme_target"
 case ":$PATH:" in
     *":$prefix/bin:"*) ;;
     *) printf 'Add %s/bin to PATH to run "arcode" from a shell.\n' "$prefix" ;;

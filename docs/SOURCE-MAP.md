@@ -44,6 +44,19 @@ Where to find things. Paths are relative to the repository root.
 | `verify-linux.sh` | Linux tree verification: gate, secrets, exec bits, desktop entry |
 | `package-release-linux.sh` | Linux `.tar.gz` / `.deb` / `.AppImage` + merged checksums |
 | `fetch-engine.mjs` | Resolves the Linux engine binary into `desktop-pkg/resources` (vendor, npm, GitHub) |
+| `test-matugen-theme.sh` | Static + scratch-prefix render test for the Matugen GTK/Qt theme kit |
+
+## `packaging/matugen/`
+
+| Path | Purpose |
+| --- | --- |
+| `apply.sh` | Matugen → GTK 3/4, KDE/Qt and Qt6CT sync (`--restore`, `--prefix`, `--dry-run`) |
+| `templates/gtk-3.0/gtk.css` | GTK 3 `@define-color` palette |
+| `templates/gtk-4.0/gtk.css` | GTK 4 / libadwaita light + dark palette and widget rules |
+| `templates/kde/colors` | KDE colour scheme (`Arcode.colors`, `kdeglobals ColorScheme`) |
+| `templates/qt6ct/colors.conf` | Qt6CT/Qt5CT 22-role `QPalette` scheme |
+
+See [DESKTOP-THEME.md](DESKTOP-THEME.md).
 
 ## `installer/`
 
@@ -65,6 +78,7 @@ Where to find things. Paths are relative to the repository root.
 | `PATCHING.md` | Anchors and replacements, post-conditions |
 | `RELEASING.md` | GitHub push and release steps, checklist |
 | `SECURITY-MODEL.md` | Trust boundaries, what ships, what does not |
+| `DESKTOP-THEME.md` | Matugen GTK/Qt desktop theme sync: files, flags, integration |
 | `SOURCE-MAP.md` | This file |
 | `FAQ.md` | Common questions |
 

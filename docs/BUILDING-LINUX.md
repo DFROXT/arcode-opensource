@@ -51,7 +51,8 @@ This does, in order:
    optional helper binaries (WireProxy, curl-impersonate) into `deps/`;
 4. copies a Linux engine binary from `vendor/opencode-cli` when present and
    writes `opencode-cli.hash`;
-5. drops the launcher at `build/linux/arcode/arcode`;
+5. drops the launcher at `build/linux/arcode/arcode` and stages the Matugen
+   GTK/Qt theme kit at `build/linux/arcode/matugen/`;
 6. applies the open-source patch and runs `scripts/verify-linux.sh`.
 
 Useful flags:
@@ -106,8 +107,9 @@ Installs under `~/.local`:
 ```
 
 `--system` targets `/usr/local` (run with `sudo`), `--no-desktop` skips menu
-entries and icons, `--uninstall` removes what was installed while keeping
-user state in `~/.config/arcode-electron`.
+entries and icons, `--desktop-theme` runs one Matugen GTK/Qt sync after
+install (see [DESKTOP-THEME.md](DESKTOP-THEME.md)), `--uninstall` removes what
+was installed while keeping user state in `~/.config/arcode-electron`.
 
 ### 4. Package release artifacts
 
@@ -135,7 +137,14 @@ bash scripts/verify-linux.sh --app build/linux/arcode
 Checks: gate-free bundles, `node --check`, no keys or license material,
 required files, executable bits, launcher `sh -n`, engine hash match,
 staged/source bundle parity, desktop entry keys, AppStream id + launchable
-(and `appstreamcli validate` when installed).
+(and `appstreamcli validate` when installed), and the Matugen theme kit
+(`matugen/apply.sh` syntax, template placeholders, Qt6CT 22-role lists).
+
+Theme kit test (renders into a scratch prefix when `matugen` is installed):
+
+```bash
+bash scripts/test-matugen-theme.sh
+```
 
 ## The engine binary
 

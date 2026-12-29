@@ -11,6 +11,10 @@
 #   ARCODE_OZONE_PLATFORM=wayland|x11|auto
 #   ARCODE_ELECTRON=/path   use a different Electron binary
 #   ARCODE_NO_TOR_PROMPT=1  skip the missing-Tor install prompt
+#   ARCODE_DESKTOP_THEME=1  sync the Matugen GTK/Qt desktop theme on launch
+#
+# Subcommand:
+#   arcode --sync-desktop-theme [args]   run the Matugen GTK/Qt sync and exit
 set -eu
 
 # --- resolve the real location of this script (follow symlinks) --------------
@@ -33,6 +37,23 @@ fi
 
 electron=${ARCODE_ELECTRON:-$app_root/electron/electron}
 app_dir=$app_root/desktop-pkg
+theme_script=$app_root/matugen/apply.sh
+
+# --- desktop theme (Matugen -> GTK + Qt) -------------------------------------
+if [ "${1:-}" = "--sync-desktop-theme" ]; then
+    shift
+    if [ ! -x "$theme_script" ]; then
+        printf 'arcode: desktop theme kit missing: %s\n' "$theme_script" >&2
+        printf 'arcode: rebuild with scripts/build-linux.sh\n' >&2
+        exit 78
+    fi
+    exec "$theme_script" "$@"
+fi
+if [ "${ARCODE_DESKTOP_THEME:-0}" = "1" ] && [ -x "$theme_script" ] \
+   && command -v matugen >/dev/null 2>&1; then
+    "$theme_script" --quiet >/dev/null 2>&1 || \
+        printf 'arcode: desktop theme sync failed (non-fatal)\n' >&2
+fi
 
 if [ ! -f "$app_dir/package.json" ]; then
     printf 'arcode: application directory not found at %s\n' "$app_dir" >&2

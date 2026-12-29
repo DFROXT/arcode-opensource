@@ -57,6 +57,22 @@ chmod +x arcode-opensource-2027.2.28.4-v2-beta-linux-x64.AppImage
 The `.deb` installs to `/opt/arcode` with `/usr/bin/arcode` as the entry point.
 The AppImage needs `libfuse2` on Ubuntu 24.04 (`sudo apt install libfuse2t64`).
 
+## Desktop theme (Matugen → GTK + Qt)
+
+The tree ships a theme kit that drives GTK 3/4, KDE/Qt and Qt6CT from the
+active Arcode theme via Matugen. It is opt-in; the launcher only syncs when
+asked:
+
+```bash
+arcode --sync-desktop-theme               # active Arcode theme
+arcode-theme --theme paper                # installed convenience symlink
+arcode --sync-desktop-theme --restore     # put original files back
+```
+
+Set `ARCODE_DESKTOP_THEME=1` to sync on every launch. Existing GTK/Qt files
+are backed up as `*.pre-arcode`; `matugen` must be on `PATH`. Full details
+and flags: [DESKTOP-THEME.md](DESKTOP-THEME.md).
+
 ## Where state lives
 
 | Path | Content |
