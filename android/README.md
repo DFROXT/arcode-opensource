@@ -21,8 +21,10 @@ plain SharedPreferences.
 
 The project is built by the `android` GitHub Actions workflow
 (`.github/workflows/android.yml`), which runs the unit tests, builds the debug
-and release APKs, and publishes them to GitHub Releases on a `v*-android` tag or
-a manual `workflow_dispatch` with a `release_tag` input.
+and release APKs, and publishes them (with `SHA256SUMS-android.txt`) to GitHub
+Releases: on every `v*-android` tag, or a manual `workflow_dispatch` with a
+`release_tag` input. The input accepts any existing release tag, so the APKs
+also ship in the main Arcode release (`v2027.2.28.4-v2-beta`).
 
 Locally:
 
@@ -37,14 +39,22 @@ You need JDK 21 and an Android SDK with `platforms;android-37.0` and
 
 ## Install
 
-Grab the latest APK from the GitHub release tagged `v*-android`:
+Both APKs are attached to the current release
+[`v2027.2.28.4-v2-beta`](https://github.com/e2sy/arcode-opensource/releases/tag/v2027.2.28.4-v2-beta)
+and to the Android prerelease
+[`v2027.2.28.4-android`](https://github.com/e2sy/arcode-opensource/releases/tag/v2027.2.28.4-android):
+
+- `arcode-android-release.apk` — daily install
+- `arcode-android-debug.apk` — debug build with inspection tooling
+- `SHA256SUMS-android.txt` — verify the download
 
 ```sh
 adb install arcode-android-release.apk
+sha256sum -c SHA256SUMS-android.txt
 ```
 
 Both APKs are signed with the standard Android debug key (this is a beta port,
-not a Play Store build). Verify the download against `SHA256SUMS.txt`.
+not a Play Store build).
 
 ## Credits
 

@@ -57,7 +57,7 @@ jobs:
           mkdir -p ../artifacts
           cp app/build/outputs/apk/debug/app-debug.apk ../artifacts/arcode-android-debug.apk
           cp app/build/outputs/apk/release/app-release.apk ../artifacts/arcode-android-release.apk
-          cd ../artifacts && sha256sum *.apk > SHA256SUMS.txt && cat SHA256SUMS.txt
+          cd ../artifacts && sha256sum *.apk > SHA256SUMS-android.txt && cat SHA256SUMS-android.txt
 
       - uses: actions/upload-artifact@v4
         with:
@@ -86,7 +86,7 @@ jobs:
         run: |
           set -euo pipefail
           ls -la artifacts
-          cat artifacts/SHA256SUMS.txt
+          cat artifacts/SHA256SUMS-android.txt
           notes_file="$(mktemp)"
           {
             echo "# Arcode Android ${RELEASE_TAG}"
@@ -95,7 +95,7 @@ jobs:
             echo
             echo "- Debug APK: \`arcode-android-debug.apk\`"
             echo "- Release APK (signed with the debug key): \`arcode-android-release.apk\`"
-            echo "- Verify: \`sha256sum -c SHA256SUMS.txt\`"
+            echo "- Verify: \`sha256sum -c SHA256SUMS-android.txt\`"
             echo
             echo "## Features"
             echo
@@ -108,8 +108,9 @@ jobs:
             echo "Requires Android 7.0 (API 24) or newer. Install with \`adb install arcode-android-release.apk\`."
           } > "$notes_file"
           if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
-            gh release upload "$RELEASE_TAG" artifacts/arcode-android-debug.apk artifacts/arcode-android-release.apk artifacts/SHA256SUMS.txt --clobber
+            gh release upload "$RELEASE_TAG" artifacts/arcode-android-debug.apk artifacts/arcode-android-release.apk artifacts/SHA256SUMS-android.txt --clobber
           else
-            gh release create "$RELEASE_TAG" artifacts/arcode-android-debug.apk artifacts/arcode-android-release.apk artifacts/SHA256SUMS.txt \
+            gh release create "$RELEASE_TAG" artifacts/arcode-android-debug.apk artifacts/arcode-android-release.apk artifacts/SHA256SUMS-android.txt \
               --title "Arcode Android ${RELEASE_TAG}" --notes-file "$notes_file"
           fi
+          gh release view "$RELEASE_TAG" --json url,assets --jq '.url, (.assets[] | "asset: \(.name) \(.size)")'
