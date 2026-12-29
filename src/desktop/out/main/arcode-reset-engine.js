@@ -447,8 +447,12 @@ function _arcAutoResume() {
 function _arcAutoRestart() {
   // Same ending as the manual button: relaunch the app so the UI drops the
   // wall, then the startup resume pass continues the queued chats.
+  if (process.env.OPENCODE_DESKTOP_TEST_ROOT) return;
   if (_arcRestarting) return;
+  const _st = _arcReadState();
+  if (Date.now() - Number(_st.lastAutoRestartAt || 0) < 120000) return;
   _arcRestarting = true;
+  try { _st.lastAutoRestartAt = Date.now(); _arcWriteState(_st); } catch {}
   setTimeout(() => {
     _arcShutdownProxy();
     try { g.relaunch(); } catch {}
@@ -812,11 +816,22 @@ function _arcDisableExternalGuard() {
   }
 }
 
+function _arcServiceStateFiles() {
+  const out = [];
+  try { out.push(T.join(g.getPath("userData"), "opencode", "service-local.json")); } catch {}
+  try { out.push(T.join(g.getPath("userData"), "opencode", "service.json")); } catch {}
+  try { out.push(_arcServiceStateFile()); } catch {}
+  return out.filter((f, i) => out.indexOf(f) === i);
+}
+
 function _arcRemoveServiceState() {
   if (process.env.OPENCODE_DESKTOP_TEST_ROOT) return false;
-  const file = _arcServiceStateFile();
-  if (!ae(file)) return false;
-  try { S(file, { force: true }); return true; } catch { return false; }
+  let removed = false;
+  for (const file of _arcServiceStateFiles()) {
+    if (!ae(file)) continue;
+    try { S(file, { force: true }); removed = true; } catch {}
+  }
+  return removed;
 }
 
 function _arcProcCmdline(pid) {
@@ -824,34 +839,56 @@ function _arcProcCmdline(pid) {
   try { return y(`/proc/${pid}/cmdline`, "utf8").split("\0").filter(Boolean); } catch { return null; }
 }
 
+function _arcWinProcName(pid) {
+  if (process.platform !== "win32") return null;
+  try {
+    const out = _execSync(`tasklist /FI "PID eq ${Number(pid)}" /FO CSV /NH`, { encoding: "utf8", timeout: 8000, windowsHide: true });
+    const m = /^"([^"]+)","(\d+)"/m.exec(out);
+    return m ? m[1] : null;
+  } catch { return null; }
+}
+
 function _arcStopRecordedService() {
-  if (process.platform === "win32") return { stopped: false, pid: null, reason: "windows" };
-  const file = _arcServiceStateFile();
-  if (!ae(file)) return { stopped: false, pid: null, reason: "no-service" };
-  let st = null;
-  try { st = JSON.parse(y(file, "utf8")); } catch { return { stopped: false, pid: null, reason: "invalid-state" }; }
-  const pid = st && st.pid;
-  if (typeof pid !== "number" || !Number.isInteger(pid) || pid <= 0) return { stopped: false, pid: null, reason: "invalid-pid" };
-  let loopback = false;
-  try {
-    const host = new URL(st.url).hostname;
-    loopback = host === "127.0.0.1" || host === "localhost" || host === "[::1]" || host === "::1";
-  } catch {}
-  if (!loopback) return { stopped: false, pid: null, reason: "invalid-url" };
-  if (!_arcAlive(pid)) return { stopped: false, pid: null, reason: "not-running" };
-  // A reused pid must not be mistaken for our bridge; Linux exposes argv here.
-  const parts = _arcProcCmdline(pid);
-  if (!parts) return { stopped: false, pid: null, reason: "unverifiable" };
-  const hasBridge = parts.some((part) => /(?:^|[\\/])egress-bridge\.mjs$/.test(part) || /(?:^|[\\/])bridge-app(?:[\\/]|$)/.test(part));
-  const stateIdx = parts.indexOf("--state");
-  const sameState = stateIdx !== -1 && stateIdx + 1 < parts.length && T.resolve(parts[stateIdx + 1]) === T.resolve(file);
-  if (!hasBridge || !sameState) return { stopped: false, pid: null, reason: "pid-mismatch" };
-  try {
-    process.kill(pid, "SIGTERM");
-    return { stopped: true, pid, reason: "sigterm" };
-  } catch {
-    return { stopped: false, pid: null, reason: "signal-failed" };
+  // Stop only the service process Arcode itself recorded in service.json.
+  // The old Windows path ran taskkill /IM opencode-cli.exe, which killed
+  // every CLI on the box (including unrelated sessions) every time the auto
+  // guard fired, so the app/session looked like it crashed by itself.
+  for (const file of _arcServiceStateFiles()) {
+    if (!ae(file)) continue;
+    let st = null;
+    try { st = JSON.parse(y(file, "utf8")); } catch { continue; }
+    const pid = st && st.pid;
+    if (typeof pid !== "number" || !Number.isInteger(pid) || pid <= 0) continue;
+    let loopback = false;
+    try {
+      const host = new URL(st.url).hostname;
+      loopback = host === "127.0.0.1" || host === "localhost" || host === "[::1]" || host === "::1";
+    } catch {}
+    if (!loopback) continue;
+    if (!_arcAlive(pid)) continue;
+    if (process.platform === "win32") {
+      const name = _arcWinProcName(pid);
+      if (!name || !/^(opencode-cli|opencode|electron|node)\.exe$/i.test(name)) continue;
+      try {
+        _execSync(`taskkill /PID ${pid} /T /F`, { stdio: "ignore", timeout: 10000, windowsHide: true });
+        return { stopped: true, pid, reason: "taskkill", file };
+      } catch { continue; }
+    }
+    if (process.platform === "linux") {
+      // A reused pid must not be mistaken for our bridge; Linux exposes argv here.
+      const parts = _arcProcCmdline(pid);
+      if (!parts) continue;
+      const hasBridge = parts.some((part) => /(?:^|[\\/])egress-bridge\.mjs$/.test(part) || /(?:^|[\\/])bridge-app(?:[\\/]|$)/.test(part));
+      const stateIdx = parts.indexOf("--state");
+      const sameState = stateIdx !== -1 && stateIdx + 1 < parts.length && T.resolve(parts[stateIdx + 1]) === T.resolve(file);
+      if (!hasBridge || !sameState) continue;
+      try {
+        process.kill(pid, "SIGTERM");
+        return { stopped: true, pid, reason: "sigterm", file };
+      } catch { continue; }
+    }
   }
+  return { stopped: false, pid: null, reason: "no-service" };
 }
 
 function executeResetLimit() {
@@ -859,13 +896,10 @@ function executeResetLimit() {
   const _resumeSessions = [];
   try {
     if (process.env.OPENCODE_DESKTOP_TEST_ROOT) {
-      result.steps.push("Test root: skipped taskkill");
-    } else if (process.platform === "win32") {
-      _execSync('taskkill /F /IM opencode-cli.exe', { stdio: 'ignore' });
-      result.steps.push("Terminated opencode-cli.exe");
+      result.steps.push("Test root: skipped service stop");
     } else {
       const stop = _arcStopRecordedService();
-      result.steps.push(stop.stopped ? `Sent SIGTERM to service pid ${stop.pid}` : `Service stop skipped (${stop.reason})`);
+      result.steps.push(stop.stopped ? `Stopped recorded service pid ${stop.pid} (${stop.reason})` : `Service stop skipped (${stop.reason})`);
     }
   } catch (e) {
     result.steps.push("No opencode-cli running");
@@ -1260,7 +1294,12 @@ function _arcScheduleAutoRetry() {
   _arcAutoRetries += 1;
   _arcAutoRetryTimer = setTimeout(() => {
     _arcAutoRetryTimer = null;
-    try { if (_arcReadState().auto === false) return; } catch {}
+    if (process.env.OPENCODE_DESKTOP_TEST_ROOT) return;
+    try {
+      const st = _arcReadState();
+      if (st.auto === false) return;
+      if (Date.now() - Number(st.lastAutoRestartAt || 0) < 120000) return;
+    } catch {}
     _arcRunAutoReset().catch(() => {});
   }, 45000);
 }
@@ -1291,6 +1330,7 @@ async function _arcRunAutoReset() {
 
 // Watch the app log for the wall and rotate without any click.
 async function _arcGuardTick() {
+  if (process.env.OPENCODE_DESKTOP_TEST_ROOT) return;
   if (_arcRotating || _arcAutoResetting || _arcAutoRetryTimer) return;
   try {
     const _arcData = _arcDataHome();

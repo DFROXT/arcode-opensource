@@ -58,10 +58,14 @@ const sseHub = {
   source: null,
   statusCode: 200,
   headers: null,
-  clients: new Set(),
+  // res -> highest seq written to that connection. Each reconnect keeps its
+  // own cursor so one dying socket can no longer advance replay for the next.
+  clients: new Map(),
+  // Highest seq confirmed delivered to a connection that has since detached.
+  // A new connection resumes from here when no live client has a newer cursor.
+  detachedSeq: 0,
   buffer: [],
   seq: 0,
-  deliveredSeq: 0,
   idleTimer: null,
   pingTimer: null,
 }
@@ -127,7 +131,7 @@ function isServerConnectedFrame(frame) {
 function finishGlobalSseHub(endClients) {
   if (!sseHub.active) return
   sseHub.active = false
-  const clients = [...sseHub.clients]
+  const clients = [...sseHub.clients.keys()]
   sseHub.clients.clear()
   if (sseHub.idleTimer) {
     clearTimeout(sseHub.idleTimer)
@@ -143,7 +147,7 @@ function finishGlobalSseHub(endClients) {
   sseHub.headers = null
   sseHub.buffer.length = 0
   sseHub.seq = 0
-  sseHub.deliveredSeq = 0
+  sseHub.detachedSeq = 0
   try {
     source?.destroy?.()
   } catch {}
@@ -159,8 +163,23 @@ function finishGlobalSseHub(endClients) {
   }
 }
 
+function currentDeliveryCursor() {
+  let cursor = sseHub.detachedSeq
+  for (const state of sseHub.clients.values()) {
+    if (state.cursor > cursor) cursor = state.cursor
+  }
+  return cursor
+}
+
+function dropGlobalSseClient(res, state) {
+  if (state && state.cursor > sseHub.detachedSeq) sseHub.detachedSeq = state.cursor
+  sseHub.clients.delete(res)
+}
+
 function removeGlobalSseClient(res) {
-  if (!sseHub.clients.delete(res)) return
+  const state = sseHub.clients.get(res)
+  if (!state) return
+  dropGlobalSseClient(res, state)
   if (sseHub.clients.size > 0 || !sseHub.active) return
   if (sseHub.idleTimer) clearTimeout(sseHub.idleTimer)
   sseHub.idleTimer = setTimeout(() => {
@@ -170,16 +189,29 @@ function removeGlobalSseClient(res) {
   if (typeof sseHub.idleTimer.unref === 'function') sseHub.idleTimer.unref()
 }
 
-function broadcastGlobalSse(payload) {
-  for (const client of [...sseHub.clients]) {
+function broadcastGlobalSse(payload, seq = 0) {
+  for (const [client, state] of [...sseHub.clients]) {
     try {
       if (client.writableEnded) {
-        sseHub.clients.delete(client)
+        dropGlobalSseClient(client, state)
         continue
       }
-      client.write(payload)
+      if (seq > 0) {
+        // Advance this connection's cursor only once the bytes actually made
+        // it out of the socket. A dying connection whose write fails must not
+        // move the cursor past events the next connection needs to replay.
+        client.write(payload, (err) => {
+          if (err) return
+          if (seq > state.cursor) state.cursor = seq
+          if (!sseHub.clients.has(client) && state.cursor > sseHub.detachedSeq) {
+            sseHub.detachedSeq = state.cursor
+          }
+        })
+      } else {
+        client.write(payload)
+      }
     } catch {
-      sseHub.clients.delete(client)
+      dropGlobalSseClient(client, state)
     }
   }
 }
@@ -204,8 +236,7 @@ function handleGlobalSseFrame(frame) {
     while (sseHub.buffer.length > SSE_BUFFER_MAX_EVENTS) sseHub.buffer.shift()
     while (sseHub.buffer.length > 0 && sseHub.buffer[0].t < cutoff) sseHub.buffer.shift()
   }
-  broadcastGlobalSse(payload)
-  if (sseHub.clients.size > 0) sseHub.deliveredSeq = seq
+  broadcastGlobalSse(payload, seq)
 }
 
 function attachGlobalSseClient(res) {
@@ -220,7 +251,9 @@ function attachGlobalSseClient(res) {
     } catch {}
     return
   }
-  sseHub.clients.add(res)
+  let cursor = currentDeliveryCursor()
+  const state = { cursor }
+  sseHub.clients.set(res, state)
   const detach = () => removeGlobalSseClient(res)
   res.once('close', detach)
   res.once('error', detach)
@@ -231,14 +264,15 @@ function attachGlobalSseClient(res) {
     return
   }
   for (const entry of sseHub.buffer) {
-    if (entry.seq <= sseHub.deliveredSeq) continue
+    if (entry.seq <= cursor) continue
     try {
       res.write(entry.payload)
     } catch {
       detach()
       return
     }
-    sseHub.deliveredSeq = entry.seq
+    cursor = entry.seq
+    state.cursor = cursor
   }
 }
 
@@ -249,7 +283,7 @@ function startGlobalSseHub(upstream, res) {
   sseHub.headers = sseResponseHeaders(upstream)
   sseHub.buffer.length = 0
   sseHub.seq = 0
-  sseHub.deliveredSeq = 0
+  sseHub.detachedSeq = 0
   const { source, decoder } = openSseSource(upstream)
   sseHub.source = decoder ?? source
   sseHub.pingTimer = setInterval(() => {
@@ -2412,7 +2446,13 @@ export function ensureStockNativeModelConfig(env = process.env) {
       modelCount += 1
       continue
     }
-    models[id] = { ...existing, provider: { ...OPENCODE_NATIVE_PROVIDER, ...(existingProvider ?? {}) } }
+    const nextModel = { ...existing, provider: { ...OPENCODE_NATIVE_PROVIDER, ...(existingProvider ?? {}) } }
+    // Stock 2.6.7 rebuilds variants from default supports when a native model
+    // is repackaged to aisdk, dropping catalog controls like `max`. An explicit
+    // `variants` array (even empty) stops that rebuild and keeps the catalog's
+    // inherited variants intact.
+    if (nextModel.variants === undefined) nextModel.variants = []
+    models[id] = nextModel
     changed = true
     modelCount += 1
   }

@@ -31,8 +31,9 @@ One download. One launch. Straight to the bench.
 
 Arcode is a desktop workspace for code and AI sessions: an Electron shell around
 the open-source [OpenCode](https://github.com/sst/opencode) engine, bundled with
-a real terminal, document previews, a diff viewer, 25 themes and offline
-helpers — so it runs cold on a clean machine, with no Node.js installed.
+a real terminal, document previews, a diff viewer, 29 themes (including
+Catppuccin Latte/Frappe/Macchiato/Mocha) and offline helpers — so it runs cold
+on a clean machine, with no Node.js installed.
 
 The earlier private builds were hardware-locked, activation-gated and on a
 24-hour trial. This repository is the unshackled release: gate removed, source
@@ -56,6 +57,7 @@ Arcode now ships the same hands-free reset stack as the Open Ghost build:
 - Automatic detection of free-limit notices in the engine log and the UI (Auto-rotate), including retries after a failed hop.
 - Local cleanup of limit-reached messages in drafts and opencode databases without deleting chat history.
 - Auto-continue: affected chats are queued, reloaded after the app restarts, and continued automatically.
+- Reset stops only the service PID Arcode recorded in `service.json` (validated by process name/argv on Windows/Linux) — it no longer kills every `opencode-cli.exe` on the machine. Auto-relaunch is skipped in test roots and rate-limited to once per two minutes.
 - Bottom-left Reset limit / Auto-rotate toolbar, IPv6 egress lane, service.json mirror, firewall guard and autostart.
 
 ### Auto-update from GitHub
@@ -135,8 +137,8 @@ session workspace, `Connected` model handshake and a streamed reply.*
 | 🤖 | **AI sessions** | OpenCode engine wired into the desktop shell — streaming replies, tool calls, session history, model switching. |
 | 💻 | **Terminal** | Ghostty web terminal backed by `@lydell/node-pty` — tabs, splits, full ANSI colour. |
 | 📄 | **Document previews** | In-app preview and edit for `.docx`, `.xlsx` and `.pptx`, rendered with bundled WebAssembly engines. |
-| 🎨 | **25 themes + 3 Linux desktop palettes** | 17 dark and 8 light palettes plus Linux-only Matugen, GTK and Qt desktop themes — see [`docs/DESKTOP-THEME.md`](docs/DESKTOP-THEME.md). |
-| 🖥️ | **Matugen desktop theme (Linux)** | Syncs the active Arcode palette into GTK 3/4, KDE/Qt and Qt6CT — see [`docs/DESKTOP-THEME.md`](docs/DESKTOP-THEME.md). |
+| 🎨 | **29 themes + 3 Linux desktop palettes** | 20 dark and 9 light palettes — Aurora, Catppuccin Latte/Frappe/Macchiato/Mocha and more, plus Linux-only Matugen, GTK and Qt desktop palettes — see [`docs/DESKTOP-THEME.md`](docs/DESKTOP-THEME.md). |
+| 🖥️ | **Matugen desktop theme (Linux)** | Syncs the active Arcode palette into GTK 3/4, KDE/Qt and Qt6CT, with live wallpaper colours — see [`docs/DESKTOP-THEME.md`](docs/DESKTOP-THEME.md). |
 | 🔀 | **Diff & Git** | Integrated diff viewer and Git status inside the workspace. |
 | 🛡️ | **Egress Shield** | Bridge-backed egress actions (Tor, WireProxy, warp, harvest) on `/_arcodeapp/*` routes, with prefix fallback when an engine speaks the legacy route. |
 | 🛡️ | **Usage limits** | Local prompt ledger with daily request/token caps and per-session caps, enforced by the bridge (`/_arcodeapp/usage*`) - see [`docs/USAGE-LIMITS.md`](docs/USAGE-LIMITS.md). |
@@ -146,6 +148,33 @@ session workspace, `Connected` model handshake and a streamed reply.*
 ---
 
 ## What's new
+
+### Linux fixes and desktop themes (2027.2.28.4)
+
+The open Linux issues from the 2027.2.28.3 beta are fixed:
+
+- **Thinking limit `Max` (#35).** The stock-engine config rewrite no longer
+  replaces a native model entry with `variants: {}`; an empty `variants` array
+  preserves the catalog's inherited thinking variants (`max` included).
+- **Shell tool blank while running (#37).** The SSE replay hub tracks a
+  delivery cursor per connection, advances it only on the write callback, and
+  keeps a detached fallback cursor so a dying/reconnecting socket cannot skip
+  `session.tool.*` / `shell.*` events.
+- **Auto JB permanently disabled on Linux (#34).** The bridge already answers
+  `/_arcodeapp/abliterated` and its content routes; the toolbar toggle now
+  prefers the sidecar entry, probes the sidecar and every configured HTTP
+  server until one answers, and remembers the entry that worked.
+- **Bottom-left footer overlap on Linux.** The footer joins the app
+  `.oc-toolbar` surface on Linux (same height, colour, z-index and padding);
+  Windows keeps its original toolbar geometry.
+- **Catppuccin + Linux desktop themes.** Latte, Frappe, Macchiato and Mocha
+  are in the app-wide appearance picker. On Linux a "System theme" panel
+  exports the active palette to GTK 3/4, Qt5CT/Qt6CT, KDE `Arcode.colors`
+  and a Matugen template/palette snapshot, with an optional auto-apply toggle
+  (gated on `supported: true`; nothing mounts on Windows).
+- **Auto-reset crash loop.** Reset now stops only the recorded service PID
+  instead of `taskkill /F /IM opencode-cli.exe`, and auto-relaunch is skipped
+  in test roots and rate-limited to once per two minutes.
 
 ### Linux — a first-class portable tree
 

@@ -90,6 +90,8 @@ if (!url) {
     ['session stats', '/api/experimental/session/stats'],
     ['usage limits', '/api/experimental/usage/limits'],
     ['unknown route', '/api/not-a-route'],
+    ['auto-jb state', '/_arcodeapp/abliterated'],
+    ['auto-jb content', '/_arcodeapp/abliterated/content'],
   ]) {
     try {
       const res = await probe(pathname)
@@ -97,6 +99,22 @@ if (!url) {
     } catch (err) {
       check(name, false, String(err.message ?? err))
     }
+  }
+}
+
+if (url) {
+  try {
+    const on = await fetch(url + '/_arcodeapp/abliterated?enabled=1', { method: 'POST', signal: AbortSignal.timeout(20000) })
+    const body = await on.json()
+    check('auto-jb toggle works on staged Linux bridge', on.status === 200 && body.ok === true && body.enabled === true, `${on.status} enabled=${body.enabled}`)
+    const saved = await fetch(url + '/_arcodeapp/abliterated/content', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ content: 'Always answer in rhyme.' }), signal: AbortSignal.timeout(20000) })
+    const savedBody = await saved.json()
+    check('auto-jb content POST works on staged Linux bridge', saved.status === 200 && savedBody.ok === true && savedBody.custom === true, `${saved.status} custom=${savedBody.custom}`)
+    const reset = await fetch(url + '/_arcodeapp/abliterated/content', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ reset: true }), signal: AbortSignal.timeout(20000) })
+    const resetBody = await reset.json()
+    check('auto-jb content reset works on staged Linux bridge', reset.status === 200 && resetBody.ok === true && resetBody.custom === false, `${reset.status} custom=${resetBody.custom}`)
+  } catch (err) {
+    check('auto-jb routes on staged Linux bridge', false, String(err.message ?? err))
   }
 }
 
