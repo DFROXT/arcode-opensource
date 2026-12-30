@@ -18,6 +18,39 @@ application's own version scheme (see `app/VERSION`).
   `v*-android` tag, on a manual `workflow_dispatch`, and alongside the desktop
   artifacts on the main `v2027.2.28.4-v2-beta` release.
 
+### Fixed — Android free Arcode Models
+
+- **Android now uses the live Arcode Models gateway.** Added
+  `OpenCodeGateway.kt` and wired it into the Android chat client: the
+  catalog is pulled from `https://opencode.ai/inference/openai/v1/models`
+  and filtered to free chat models instead of the dead hardcoded IDs,
+  chat requests send `Authorization: Bearer public` plus the PC gateway
+  wire fingerprint headers, `#hop` retry/failover walks the available
+  lanes, and 429/400/503 responses surface accurate free-limit and
+  model-unavailable messages.
+- **Android CI build.** `.github/workflows/android.yml` unit tests pass and
+  the debug/release APKs build and upload as `arcode-android-apks`.
+
+### Added — Reset engine Fenix parity
+
+- **Desktop reset engine rotates without the Cloudflare client.** The
+  engine now carries its own WARP-direct lane (bundled `wireproxy.exe`
+  with a fresh Cloudflare WARP registration over HTTPS), a bundled Tor
+  lane with `SIGNAL NEWNYM`, and proxy-pool failover from
+  `arcode-egress.json`, tried in order after the installed `warp-cli`
+  when it is missing or fails to move the exit. Requests dial through
+  the active SOCKS5/HTTP lane, traces report the lane exit, the keeper
+  adopts/restores a live lane and reports when a proxy stops answering,
+  and boot brings WARP-direct up when no `warp-cli` is installed.
+- **Auto-rotate pause guard.** Automatic rotation pauses after 10
+  rotations back to back and retries in 3 minutes, with the status
+  message "auto-rotate paused: 10 rotations in a row, it tries again in
+  3 minutes"; a failed fallback reports "no working address yet; waiting
+  chats stay paused, trying again in 3 minutes" and the limit path shows
+  "free limit reached, changing the IP while the chat waits".
+- **Teardown.** Quitting or restarting reaps the bundled wireproxy and
+  Tor children and clears the lane.
+
 ### Added - Linux desktop theme and engine cache
 
 - **Matugen GTK/Qt desktop theme (#39, @sang765).** A Linux-only Matugen kit

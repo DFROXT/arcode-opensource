@@ -5,7 +5,7 @@
 // for the Arcode-lineage runtime layout differ (CLI under <app>/resources,
 // opencode-local.db / opencode-local.log).
 import { app as g, ipcMain as ee } from "electron";
-import { randomUUID as ie } from "node:crypto";
+import { randomUUID as ie, generateKeyPairSync as _arcKeygen } from "node:crypto";
 import { existsSync as ae, mkdirSync as oe, readFileSync as y, renameSync as x, rmSync as S, writeFileSync as C } from "node:fs";
 import { statSync as _arcStat, openSync as _arcOpen, readSync as _arcRead, closeSync as _arcClose } from "node:fs";
 import { homedir as se, tmpdir as w } from "node:os";
@@ -263,6 +263,8 @@ function _arcDial(host, port) {
   // so a request never dies just because the lane is between rotations.
   return new Promise((resolve, reject) => {
     const direct = () => _arcTcpConnect({ host, port }).then(resolve, reject);
+    const laneConn = _arcLaneConnect(host, port);
+    if (laneConn) { laneConn.then(resolve, () => { _arcLaneClear(); direct(); }).catch(() => direct()); return; }
     const bin = _arcWarpCli();
     const lane = _arcWarpLaneInfo(bin, false);
     if (lane.proxy && lane.port > 0) {
@@ -464,6 +466,15 @@ function _arcShutdownProxy() {
   try { if (_arcKeepTimer) { clearInterval(_arcKeepTimer); _arcKeepTimer = null; } } catch {}
   try { if (_arcGuardTimer) { clearInterval(_arcGuardTimer); _arcGuardTimer = null; } } catch {}
   try { if (_arcAutoRetryTimer) { clearTimeout(_arcAutoRetryTimer); _arcAutoRetryTimer = null; } } catch {}
+  try { if (_arcPauseRetryTimer) { clearTimeout(_arcPauseRetryTimer); _arcPauseRetryTimer = null; } } catch {}
+  try { if (_arcWarpDirectChild || _arcWarpDirectLoad().pid) _arcWarpDirectStop(); } catch {}
+  try {
+    if (_arcTorChild) {
+      try { process.kill(_arcTorChild.pid); } catch {}
+      _arcTorChild = null;
+    }
+  } catch {}
+  try { _arcLaneClear(); } catch {}
   try {
     if (_arcProxySrv) {
       const srv = _arcProxySrv;
@@ -518,6 +529,611 @@ function _arcStuckRescue() {
     }
   } catch {}
 }
+// ---------------------------------------------------------------------------
+// Bundled egress backends (Fenix parity). warp-cli remains the primary lane;
+// these take over when it is missing, refuses to rotate, or the exit does
+// not move: direct Cloudflare WARP through the bundled wireproxy with its own
+// registration, the bundled Tor with NEWNYM, and the proxy pool from
+// arcode-egress.json.
+// ---------------------------------------------------------------------------
+function _arcDepsFile(...parts) {
+  const roots = [];
+  try { roots.push(T.join(g.getAppPath(), "..", "deps")); } catch {}
+  try { roots.push(T.join(g.getAppPath(), "deps")); } catch {}
+  if (process.resourcesPath) {
+    roots.push(T.join(process.resourcesPath, "deps"));
+    roots.push(T.join(process.resourcesPath, "..", "deps"));
+  }
+  for (const r of roots) {
+    const f = T.join(r, ...parts);
+    try { if (ae(f)) return f; } catch {}
+  }
+  return "";
+}
+function _arcWireproxyExe() {
+  return _arcDepsFile("wireproxy", process.platform === "win32" ? "wireproxy.exe" : "wireproxy");
+}
+function _arcTorExe() {
+  return _arcDepsFile("tor", process.platform === "win32" ? "tor.exe" : "tor");
+}
+function _arcParseTraceText(txt) {
+  const s = String(txt || "");
+  const ipm = s.match(/^ip=(.+)$/m);
+  if (!ipm) return null;
+  const wm = s.match(/^warp=(.+)$/m);
+  return { ip: ipm[1].trim(), warp: wm ? wm[1].trim().toLowerCase() : "" };
+}
+function _arcPortOpen(port, host = "127.0.0.1", timeout = 700) {
+  return new Promise((resolve) => {
+    let sock;
+    try { sock = _arcNet.connect({ host, port }); } catch { resolve(false); return; }
+    let done = false;
+    const fin = (v) => { if (done) return; done = true; try { sock.destroy(); } catch {} resolve(v); };
+    sock.setTimeout(timeout, () => fin(false));
+    sock.once("connect", () => fin(true));
+    sock.once("error", () => fin(false));
+  });
+}
+async function _arcFreePort(start) {
+  for (let p = start; p < start + 64; p++) {
+    if (!(await _arcPortOpen(p, "127.0.0.1", 300))) return p;
+  }
+  return 0;
+}
+function _arcSocksConnect(proxyHost, proxyPort, host, targetPort, timeoutMs = 12000) {
+  return new Promise((resolve, reject) => {
+    let sock;
+    try { sock = _arcNet.connect({ host: proxyHost, port: proxyPort }); } catch (e) { reject(e); return; }
+    let done = false;
+    let stage = 0;
+    let buf = Buffer.alloc(0);
+    const timer = setTimeout(() => finish(new Error("socks5 timeout")), timeoutMs);
+    function finish(err, value) {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      sock.removeListener("data", onData);
+      sock.removeListener("error", onError);
+      sock.removeListener("close", onClose);
+      if (err) { try { sock.destroy(); } catch {}; reject(err); return; }
+      sock.on("error", () => { try { sock.destroy(); } catch {} });
+      sock.setNoDelay(true);
+      resolve(value);
+    }
+    function onError(e) { finish(e || new Error("socks5 error")); }
+    function onClose() { finish(new Error("socks5 closed")); }
+    function onData(chunk) {
+      buf = Buffer.concat([buf, chunk]);
+      if (buf.length > 8192) { finish(new Error("socks5 overflow")); return; }
+      if (stage === 0) {
+        if (buf.length < 2) return;
+        if (buf[0] !== 5 || buf[1] !== 0) { finish(new Error("socks5 auth refused")); return; }
+        buf = buf.slice(2);
+        const h = Buffer.from(String(host), "utf8");
+        stage = 1;
+        sock.write(Buffer.concat([Buffer.from([5, 1, 0, 3, h.length]), h, Buffer.from([(targetPort >> 8) & 255, targetPort & 255])]));
+        return;
+      }
+      if (buf.length < 4) return;
+      if (buf[0] !== 5 || buf[1] !== 0) { finish(new Error("socks5 connect refused")); return; }
+      const atyp = buf[3];
+      let off = 4;
+      if (atyp === 1) off += 4;
+      else if (atyp === 4) off += 16;
+      else if (atyp === 3) off += 1 + buf[4];
+      else { finish(new Error("socks5 bad reply")); return; }
+      off += 2;
+      if (buf.length < off) return;
+      buf = buf.slice(off);
+      if (buf.length) { try { sock.unshift(buf); } catch {} }
+      finish(null, sock);
+    }
+    sock.on("data", onData);
+    sock.on("error", onError);
+    sock.on("close", onClose);
+    sock.once("connect", () => sock.write(Buffer.from([5, 1, 0])));
+  });
+}
+function _arcHttpProxyConnect(proxyHost, proxyPort, host, targetPort, timeoutMs = 12000) {
+  return new Promise((resolve, reject) => {
+    let sock;
+    try { sock = _arcNet.connect({ host: proxyHost, port: proxyPort }); } catch (e) { reject(e); return; }
+    let done = false;
+    let buf = Buffer.alloc(0);
+    const timer = setTimeout(() => finish(new Error("proxy timeout")), timeoutMs);
+    function finish(err, value) {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      sock.removeListener("data", onData);
+      sock.removeListener("error", onError);
+      sock.removeListener("close", onClose);
+      if (err) { try { sock.destroy(); } catch {}; reject(err); return; }
+      sock.on("error", () => { try { sock.destroy(); } catch {} });
+      sock.setNoDelay(true);
+      resolve(value);
+    }
+    function onError(e) { finish(e || new Error("proxy error")); }
+    function onClose() { finish(new Error("proxy closed")); }
+    function onData(chunk) {
+      buf = Buffer.concat([buf, chunk]);
+      if (buf.length > 32768) { finish(new Error("proxy header overflow")); return; }
+      const idx = buf.indexOf("\r\n\r\n");
+      if (idx < 0) return;
+      const head = buf.slice(0, idx).toString("latin1");
+      if (!/^HTTP\/1\.[01]\s+2\d\d\b/.test(head)) { finish(new Error("proxy refused CONNECT")); return; }
+      const rest = buf.slice(idx + 4);
+      if (rest.length) { try { sock.unshift(rest); } catch {} }
+      finish(null, sock);
+    }
+    sock.on("data", onData);
+    sock.on("error", onError);
+    sock.on("close", onClose);
+    sock.once("connect", () => {
+      const hostText = String(host).includes(":") ? "[" + host + "]" : String(host);
+      sock.write("CONNECT " + hostText + ":" + targetPort + " HTTP/1.1\r\nHost: " + hostText + ":" + targetPort + "\r\nProxy-Connection: keep-alive\r\n\r\n");
+    });
+  });
+}
+function _arcSocksGet(proxyHost, proxyPort, host, targetPort, reqPath, timeout = 7000) {
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = (v) => { if (settled) return; settled = true; clearTimeout(timer); resolve(v); };
+    const timer = setTimeout(() => finish(null), timeout);
+    _arcSocksConnect(proxyHost, proxyPort, host, targetPort, timeout).then((sock) => {
+      let raw = Buffer.alloc(0);
+      sock.on("data", (chunk) => {
+        raw = Buffer.concat([raw, chunk]);
+        if (raw.length > 262144) { try { sock.destroy(); } catch {}; finish(null); return; }
+        const sep = raw.indexOf("\r\n\r\n");
+        if (sep < 0) return;
+        const head = raw.slice(0, sep).toString("latin1");
+        const body = raw.slice(sep + 4).toString("utf8");
+        const cl = /^content-length:\s*(\d+)/im.exec(head);
+        if (cl && body.length < Number(cl[1])) return;
+        try { sock.destroy(); } catch {}
+        finish(body);
+      });
+      sock.on("error", () => finish(null));
+      sock.on("close", () => { if (!settled) finish(raw.length ? raw.toString("utf8") : null); });
+      sock.write("GET " + reqPath + " HTTP/1.1\r\nHost: " + host + "\r\nUser-Agent: Arcode-Engine\r\nCache-Control: no-cache\r\nConnection: close\r\n\r\n");
+    }).catch(() => finish(null));
+  });
+}
+async function _arcSocksTrace(proxyHost, proxyPort, timeout = 7000) {
+  const txt = await _arcSocksGet(proxyHost, proxyPort, "cloudflare.com", 80, "/cdn-cgi/trace", timeout);
+  return _arcParseTraceText(txt);
+}
+async function _arcHttpProxyTrace(host, port, timeout = 7000) {
+  const body = await new Promise((resolve) => {
+    let s;
+    try { s = _arcNet.connect({ host, port }); } catch { resolve(null); return; }
+    let done = false;
+    const fin = (v) => { if (done) return; done = true; clearTimeout(timer); if (!v) { try { s.destroy(); } catch {} } resolve(v); };
+    const timer = setTimeout(() => fin(null), timeout);
+    let raw = Buffer.alloc(0);
+    s.once("error", () => fin(null));
+    s.once("connect", () => s.write("GET http://cloudflare.com/cdn-cgi/trace HTTP/1.1\r\nHost: cloudflare.com\r\nUser-Agent: Arcode-Engine\r\nCache-Control: no-cache\r\nConnection: close\r\n\r\n"));
+    s.on("data", (d) => {
+      if (done) return;
+      raw = Buffer.concat([raw, d]);
+      if (raw.length > 65536) { fin(null); return; }
+      const idx = raw.indexOf("\r\n\r\n");
+      if (idx < 0) return;
+      const head = raw.slice(0, idx).toString("latin1");
+      const body = raw.slice(idx + 4).toString("utf8");
+      const cl = /^content-length:\s*(\d+)/im.exec(head);
+      if (cl && body.length < Number(cl[1])) return;
+      fin(body);
+      try { s.destroy(); } catch {}
+    });
+    s.on("close", () => fin(null));
+  });
+  return _arcParseTraceText(body);
+}
+let _arcLane = { kind: "", host: "", port: 0 };
+function _arcLaneSet(kind, host, port, scheme) {
+  _arcLane = { kind: scheme || "socks5", host, port, name: kind };
+}
+function _arcLaneClear() { _arcLane = { kind: "", host: "", port: 0 }; }
+function _arcLaneConnect(host, port) {
+  if (!_arcLane.host || !(_arcLane.port > 0)) return null;
+  if (_arcLane.kind !== "socks5" && _arcLane.kind !== "http") return null;
+  if (_arcLane.kind === "socks5") return _arcSocksConnect(_arcLane.host, _arcLane.port, host, port, 12000);
+  return _arcHttpProxyConnect(_arcLane.host, _arcLane.port, host, port, 12000);
+}
+
+// --- WARP direct (bundled wireproxy, own Cloudflare registration) ----------
+let _arcWarpDirectChild = null;
+function _arcWarpDirectPaths() {
+  const dir = g.getPath("userData");
+  return {
+    json: T.join(dir, "warp-direct.json"),
+    conf: T.join(dir, "warp-direct.conf"),
+    log: T.join(dir, "warp-direct.log"),
+  };
+}
+function _arcWarpDirectLoad() {
+  try { return JSON.parse(y(_arcWarpDirectPaths().json, "utf8")) || {}; } catch { return {}; }
+}
+function _arcWarpDirectSave(o) {
+  try { C(_arcWarpDirectPaths().json, JSON.stringify(o, null, 2), "utf8"); } catch {}
+}
+async function _arcWarpDirectRegister() {
+  const pair = _arcKeygen("x25519");
+  const pub = pair.publicKey.export({ type: "spki", format: "der" }).subarray(-32).toString("base64");
+  const priv = pair.privateKey.export({ type: "pkcs8", format: "der" }).subarray(-32).toString("base64");
+  let res = null;
+  try {
+    res = await fetch("https://api.cloudflareclient.com/v0a2158/reg", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "CF-Client-Version": "a-6.10-2158",
+        "User-Agent": "okhttp/3.12.1",
+        Accept: "application/json",
+      },
+      body: JSON.stringify({
+        key: pub,
+        install_id: "",
+        fcm_token: "",
+        tos: new Date().toISOString(),
+        model: "PC",
+        serial_number: "",
+        locale: "en_US",
+      }),
+    });
+  } catch {
+    throw new Error("Cloudflare did not answer the WARP handshake");
+  }
+  if (!res.ok) throw new Error("Cloudflare refused the WARP registration (HTTP " + res.status + ")");
+  let j = null;
+  try { j = await res.json(); } catch {}
+  const peer = j && j.config && j.config.peers && j.config.peers[0];
+  const addrs = (j && j.config && j.config.interface && j.config.interface.addresses) || {};
+  if (!peer || !peer.public_key || !addrs.v4) throw new Error("Cloudflare did not answer the WARP handshake");
+  const epHost = String((peer.endpoint && peer.endpoint.host) || "engage.cloudflareclient.com:2408");
+  return {
+    id: String(j.id || ""),
+    privateKey: priv,
+    peerKey: String(peer.public_key),
+    endpoint: /:\d+$/.test(epHost) ? epHost : epHost + ":2408",
+    v4: String(addrs.v4),
+    v6: String(addrs.v6 || ""),
+  };
+}
+function _arcWarpDirectConf(reg, port) {
+  const lines = [
+    "[Interface]",
+    "PrivateKey = " + reg.privateKey,
+    "Address = " + reg.v4 + "/32",
+  ];
+  if (reg.v6) lines.push("Address = " + reg.v6 + "/128");
+  lines.push(
+    "DNS = 1.1.1.1, 1.0.0.1",
+    "MTU = 1280",
+    "",
+    "[Peer]",
+    "PublicKey = " + reg.peerKey,
+    "Endpoint = " + reg.endpoint,
+    "AllowedIPs = 0.0.0.0/0, ::/0",
+    "PersistentKeepalive = 25",
+    "",
+    "[Socks5]",
+    "BindAddress = 127.0.0.1:" + port,
+    ""
+  );
+  return lines.join("\n");
+}
+function _arcWarpDirectStop() {
+  const cur = _arcWarpDirectLoad();
+  if (cur.pid) {
+    try { process.kill(Number(cur.pid)); } catch {}
+    delete cur.pid;
+    _arcWarpDirectSave(cur);
+  }
+  if (_arcWarpDirectChild) {
+    try { process.kill(_arcWarpDirectChild.pid); } catch {}
+    _arcWarpDirectChild = null;
+  }
+}
+async function _arcWarpDirectStart(reg) {
+  const exe = _arcWireproxyExe();
+  if (!exe) throw new Error("The WARP tunnel (wireproxy) is missing from this build.");
+  const paths = _arcWarpDirectPaths();
+  const wanted = 25344;
+  if (await _arcPortOpen(wanted, "127.0.0.1", 300)) {
+    throw new Error("Port " + wanted + " is used by another program (another copy of this app?). Close it or pick another mode.");
+  }
+  const port = (await _arcFreePort(wanted)) || 0;
+  if (!port) throw new Error("The WARP tunnel could not start.");
+  try { C(paths.conf, _arcWarpDirectConf(reg, port), "utf8"); } catch { throw new Error("The WARP tunnel could not start."); }
+  let fd = -1;
+  try { fd = _arcOpen(paths.log, "w"); } catch {}
+  let child = null;
+  try {
+    child = _arcSpawn(exe, ["-c", paths.conf], {
+      detached: true,
+      windowsHide: true,
+      stdio: ["ignore", fd >= 0 ? fd : "ignore", fd >= 0 ? fd : "ignore"],
+    });
+  } catch { child = null; }
+  try { if (fd >= 0) _arcClose(fd); } catch {}
+  if (!child) throw new Error("The WARP tunnel could not start.");
+  child.unref();
+  _arcWarpDirectChild = child;
+  let exited = false;
+  child.once("exit", () => { exited = true; });
+  let open = false;
+  for (let i = 0; i < 40; i++) {
+    await _arcSleep(250);
+    if (exited) throw new Error("The WARP tunnel stopped as soon as it started");
+    if (await _arcPortOpen(port, "127.0.0.1", 400)) { open = true; break; }
+  }
+  if (!open) {
+    try { child.kill(); } catch {}
+    throw new Error("The WARP tunnel did not answer in time: wireproxy never opened 127.0.0.1:" + port);
+  }
+  let tr = null;
+  for (let i = 0; i < 12; i++) {
+    tr = await _arcSocksTrace("127.0.0.1", port, 5000);
+    if (tr && tr.ip && /^(on|plus)$/.test(tr.warp || "")) break;
+    await _arcSleep(600);
+  }
+  if (!tr || !tr.ip) {
+    try { child.kill(); } catch {}
+    throw new Error("The WARP tunnel did not answer in time: no trace through 127.0.0.1:" + port);
+  }
+  if (!/^(on|plus)$/.test(tr.warp || "")) {
+    try { child.kill(); } catch {}
+    throw new Error("Cloudflare did not answer the WARP handshake");
+  }
+  return { port, trace: tr, pid: child.pid };
+}
+async function _arcWarpDirectRotate(state, oldIp) {
+  _arcWarpDirectStop();
+  let lastErr = null;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      const reg = await _arcWarpDirectRegister();
+      const up = await _arcWarpDirectStart(reg);
+      _arcWarpDirectSave({
+        id: reg.id, privateKey: reg.privateKey, peerKey: reg.peerKey, endpoint: reg.endpoint,
+        v4: reg.v4, v6: reg.v6, port: up.port, pid: up.pid, at: Date.now(),
+      });
+      const oldKey = _arcKey(oldIp);
+      const key = _arcKey(up.trace.ip);
+      if (!oldKey || key !== oldKey) {
+        _arcLaneSet("warp-direct", "127.0.0.1", up.port, "socks5");
+        return up.trace;
+      }
+      lastErr = new Error("ip_unchanged: network identity could not be changed");
+    } catch (e) { lastErr = e; }
+    _arcWarpDirectStop();
+  }
+  throw lastErr || new Error("The WARP tunnel could not start.");
+}
+async function _arcLaneRestore() {
+  const cur = _arcWarpDirectLoad();
+  if (cur.pid && cur.port && (await _arcPortOpen(Number(cur.port), "127.0.0.1", 500))) {
+    _arcLaneSet("warp-direct", "127.0.0.1", Number(cur.port), "socks5");
+    return true;
+  }
+  return false;
+}
+
+// --- Tor (bundled binary, NEWNYM) ------------------------------------------
+let _arcTorChild = null;
+function _arcTorPaths() {
+  const home = process.platform === "win32"
+    ? T.join(process.env.LOCALAPPDATA || w(), "arcode-rotate", "tor")
+    : T.join(process.env.XDG_STATE_HOME || T.join(se(), ".local", "state"), "arcode-rotate", "tor");
+  const exe = _arcTorExe();
+  return {
+    home, exe,
+    geoip: exe ? T.join(T.dirname(exe), "geoip") : "",
+    data: T.join(home, "data"),
+    rc: T.join(home, "torrc"),
+    cookie: T.join(home, "data", "control_auth_cookie"),
+    log: T.join(home, "tor.log"),
+    out: T.join(home, "tor.out.log"),
+    err: T.join(home, "tor.err.log"),
+    socksPort: 9050,
+    controlPort: 9051,
+  };
+}
+function _arcTorCmd(port, cmd, timeout = 8000) {
+  return new Promise((resolve) => {
+    let sock = null;
+    let buf = "";
+    let settled = false;
+    const fin = (v) => { if (settled) return; settled = true; clearTimeout(timer); if (sock) { try { sock.destroy(); } catch {} } resolve(v); };
+    const timer = setTimeout(() => fin(""), timeout);
+    try { sock = _arcNet.connect({ host: "127.0.0.1", port }); } catch { fin(""); return; }
+    sock.on("error", () => fin(""));
+    sock.on("connect", () => sock.write(cmd + "\r\n"));
+    sock.on("data", (c) => {
+      buf += c.toString("utf8");
+      if (buf.length > 8192) { fin(buf); return; }
+      const lines = buf.split(/\r?\n/).filter(Boolean);
+      const last = lines[lines.length - 1] || "";
+      if (/^250 /.test(last)) fin(buf);
+    });
+  });
+}
+async function _arcTorEnsure() {
+  const tor = _arcTorPaths();
+  if (!tor.exe) throw new Error("tor.exe not found: restore the bundled app/deps/tor folder");
+  if (await _arcPortOpen(tor.socksPort, "127.0.0.1", 500) && await _arcPortOpen(tor.controlPort, "127.0.0.1", 500)) return tor;
+  try {
+    oe(tor.data, { recursive: true });
+    const lines = [
+      "SocksPort 127.0.0.1:" + tor.socksPort,
+      "ControlPort 127.0.0.1:" + tor.controlPort,
+      "CookieAuthentication 1",
+      "DataDirectory " + tor.data,
+      "Log notice file " + tor.log,
+      "ClientOnly 1",
+      "AvoidDiskWrites 1",
+    ];
+    if (tor.geoip && ae(tor.geoip)) lines.push("GeoIPFile " + tor.geoip);
+    if (tor.geoip && ae(T.join(T.dirname(tor.geoip), "geoip6"))) lines.push("GeoIPv6File " + T.join(T.dirname(tor.geoip), "geoip6"));
+    C(tor.rc, lines.join("\n") + "\n", "utf8");
+  } catch { throw new Error("Tor could not start."); }
+  let outFd = -1;
+  let errFd = -1;
+  try { outFd = _arcOpen(tor.out, "w"); } catch {}
+  try { errFd = _arcOpen(tor.err, "w"); } catch {}
+  let child = null;
+  try {
+    child = _arcSpawn(tor.exe, ["-f", tor.rc], {
+      detached: true,
+      windowsHide: true,
+      stdio: ["ignore", outFd >= 0 ? outFd : "ignore", errFd >= 0 ? errFd : "ignore"],
+    });
+  } catch { child = null; }
+  try { if (outFd >= 0) _arcClose(outFd); } catch {}
+  try { if (errFd >= 0) _arcClose(errFd); } catch {}
+  if (!child) throw new Error("Tor could not start.");
+  child.unref();
+  _arcTorChild = child;
+  let down = false;
+  child.once("exit", () => { down = true; });
+  for (let i = 0; i < 120; i++) {
+    await _arcSleep(500);
+    if (await _arcPortOpen(tor.socksPort, "127.0.0.1", 400) && await _arcPortOpen(tor.controlPort, "127.0.0.1", 400)) return tor;
+    if (down) throw new Error("Tor exited before opening its ports");
+  }
+  try { child.kill(); } catch {}
+  throw new Error("Tor did not open its SOCKS and control ports within 60s");
+}
+async function _arcTorRotate(state, oldIp) {
+  const tor = await _arcTorEnsure();
+  let cookie = "";
+  try { cookie = y(tor.cookie).toString("hex"); } catch {}
+  if (cookie) await _arcTorCmd(tor.controlPort, "AUTHENTICATE " + cookie);
+  await _arcTorCmd(tor.controlPort, "SIGNAL NEWNYM");
+  const oldKey = _arcKey(oldIp);
+  for (let i = 0; i < 10; i++) {
+    await _arcSleep(1200);
+    const tr = await _arcSocksTrace("127.0.0.1", tor.socksPort, 6000);
+    if (!tr || !tr.ip) continue;
+    const key = _arcKey(tr.ip);
+    if (oldKey && key === oldKey) continue;
+    if (oldIp && tr.ip === oldIp) continue;
+    _arcLaneSet("tor", "127.0.0.1", tor.socksPort, "socks5");
+    return tr;
+  }
+  throw new Error("Tor exit did not change");
+}
+
+// --- Proxy pool (arcode-egress.json) ---------------------------------------
+function _arcPoolConfigPaths() {
+  const out = [];
+  try { out.push(T.join(g.getPath("userData"), "opencode", "arcode-egress.json")); } catch {}
+  try { out.push(T.join(_arcStateHome(), "opencode", "arcode-egress.json")); } catch {}
+  try { out.push(T.join(_arcConfigHome(), "opencode", "arcode-egress.json")); } catch {}
+  return out;
+}
+function _arcPoolLoad() {
+  for (const f of _arcPoolConfigPaths()) {
+    try { if (ae(f)) return { file: f, cfg: JSON.parse(y(f, "utf8")) || {} }; } catch {}
+  }
+  return { file: "", cfg: {} };
+}
+function _arcPoolSave(file, cfg) {
+  if (!file) return;
+  try { C(file, JSON.stringify(cfg, null, 2) + "\n", "utf8"); } catch {}
+}
+function _arcProxyParts(url) {
+  try {
+    const u = new URL(String(url));
+    const host = u.hostname.replace(/^\[|\]$/g, "");
+    const port = Number(u.port) || (u.protocol === "https:" ? 443 : u.protocol.startsWith("socks") ? 1080 : 80);
+    return { scheme: u.protocol.replace(/:$/, ""), host, port };
+  } catch { return null; }
+}
+async function _arcProxyPoolRotate(state, oldIp) {
+  const { file, cfg } = _arcPoolLoad();
+  const list = Array.isArray(cfg.proxies) ? cfg.proxies.filter((p) => p && p.enabled !== false && p.url) : [];
+  if (!list.length) throw new Error("No proxy (NONE). Add SOCKS5 servers in Settings Advanced first.");
+  const start = Number(cfg.activeProxyIndex ?? 0);
+  const oldKey = _arcKey(oldIp);
+  for (let step = 1; step <= list.length; step++) {
+    const idx = (start + step) % list.length;
+    const parts = _arcProxyParts(list[idx].url);
+    if (!parts) continue;
+    let tr = null;
+    try {
+      if (/^socks/.test(parts.scheme)) tr = await _arcSocksTrace(parts.host, parts.port, 7000);
+      else tr = await _arcHttpProxyTrace(parts.host, parts.port, 7000);
+    } catch { tr = null; }
+    if (!tr || !tr.ip) continue;
+    const key = _arcKey(tr.ip);
+    if (oldKey && key === oldKey) continue;
+    if (oldIp && tr.ip === oldIp) continue;
+    cfg.activeProxyIndex = idx;
+    _arcPoolSave(file, cfg);
+    const scheme = /^socks/.test(parts.scheme) ? "socks5" : "http";
+    _arcLaneSet("proxy-pool", parts.host, parts.port, scheme);
+    return tr;
+  }
+  throw new Error("All configured proxies failed the IP trace");
+}
+
+// Auto-rotate pause guard: 10 rotations in a row, then wait 3 minutes.
+let _arcRotateAuto = false;
+function _arcRotateGuardCheck(state) {
+  const now = Date.now();
+  const gd = state.rotateGuard && typeof state.rotateGuard === "object" ? state.rotateGuard : { count: 0, pausedUntil: 0, lastAt: 0 };
+  if (gd.pausedUntil && now < Number(gd.pausedUntil)) {
+    state.rotateGuard = gd;
+    return { paused: true, retryAt: Number(gd.pausedUntil) };
+  }
+  if (gd.pausedUntil && now >= Number(gd.pausedUntil)) { gd.pausedUntil = 0; gd.count = 0; }
+  if (now - Number(gd.lastAt || 0) > 15 * 60 * 1000) gd.count = 0;
+  gd.lastAt = now;
+  gd.count = Number(gd.count || 0) + 1;
+  if (gd.count > 10) {
+    gd.pausedUntil = now + 3 * 60 * 1000;
+    gd.count = 0;
+    state.rotateGuard = gd;
+    _arcWriteState(state);
+    return { paused: true, retryAt: gd.pausedUntil };
+  }
+  state.rotateGuard = gd;
+  _arcWriteState(state);
+  return { paused: false, retryAt: 0 };
+}
+// Ordered failover across the bundled lanes: WARP-direct -> proxy pool -> Tor.
+// Each lane returns its trace object; this wrapper records the hop once.
+async function _arcRotateFallbacks(state, firstErr) {
+  const oldIp = (await _arcEgressTrace(6000)).ip || "";
+  const errors = [];
+  if (firstErr) errors.push(firstErr);
+  const done = (method, tr) => {
+    state.hops = Number(state.hops || 0) + 1;
+    state.current = tr.ip;
+    state.lastHop = Date.now();
+    state.method = method;
+    _arcWriteState(state);
+    return { ok: true, oldIp, newIp: tr.ip, hops: state.hops, method };
+  };
+  try {
+    const tr = await _arcWarpDirectRotate(state, oldIp);
+    if (tr && tr.ip) return done("warp-direct", tr);
+  } catch (e) { errors.push(String(e && e.message ? e.message : e)); }
+  try {
+    const tr = await _arcProxyPoolRotate(state, oldIp);
+    if (tr && tr.ip) return done("proxy-pool", tr);
+  } catch (e) { errors.push(String(e && e.message ? e.message : e)); }
+  try {
+    const tr = await _arcTorRotate(state, oldIp);
+    if (tr && tr.ip) return done("tor", tr);
+  } catch (e) { errors.push(String(e && e.message ? e.message : e)); }
+  return { ok: false, oldIp, newIp: "", error: errors.join("; ") };
+}
+
 function _arcWarpCli() {
   const env = process.env;
   if (process.platform !== "win32") {
@@ -638,6 +1254,12 @@ async function _arcEgressTrace(timeout = 6000) {
     const wm = s.match(/^warp=(.+)$/m);
     return { ip: ipm[1].trim(), warp: wm ? wm[1].trim().toLowerCase() : "" };
   };
+  if (_arcLane && _arcLane.port > 0 && _arcLane.host) {
+    const tr = _arcLane.kind === "socks5"
+      ? await _arcSocksTrace(_arcLane.host, _arcLane.port, Math.min(timeout, 5000))
+      : await _arcHttpProxyTrace(_arcLane.host, _arcLane.port, Math.min(timeout, 5000));
+    if (tr && tr.ip) return tr;
+  }
   const lane = _arcWarpLaneInfo(_arcWarpCli(), false);
   if (lane.proxy && lane.port > 0) {
     const txt = await _arcProxyGet(lane.port, "cloudflare.com", 80, "/cdn-cgi/trace", Math.min(timeout, 5000));
@@ -696,6 +1318,40 @@ function _arcRotateWarp() {
   return _arcRotatePromise;
 }
 async function _arcRotateWarpInner() {
+  const state = _arcReadState();
+  if (_arcRotateAuto) {
+    const gate = _arcRotateGuardCheck(state);
+    if (gate.paused) {
+      return { ok: false, paused: true, retryAt: gate.retryAt, error: "auto-rotate paused: 10 rotations in a row, it tries again in 3 minutes" };
+    }
+  }
+  const pauseFile = _arcPauseKeeper();
+  try {
+    let firstErr = "";
+    const bin = _arcWarpCli();
+    if (bin) {
+      const r = await _arcRotateWarpCliInner();
+      if (r && r.ok) return r;
+      firstErr = (r && r.error) || "warp-cli rotation failed";
+    } else {
+      firstErr = "warp-cli.exe not found";
+    }
+    const r = await _arcRotateFallbacks(state, firstErr);
+    if (r && r.ok) {
+      state.lastMethod = r.method || "";
+      state.lastError = "";
+      _arcWriteState(state);
+      return r;
+    }
+    state.lastError = r.error || "";
+    state.lastMessage = "no working address yet; waiting chats stay paused, trying again in 3 minutes";
+    _arcWriteState(state);
+    return r;
+  } finally {
+    _arcResumeKeeper(pauseFile);
+  }
+}
+async function _arcRotateWarpCliInner() {
   const bin = _arcWarpCli();
   if (!bin) return { ok: false, error: "warp-cli.exe not found" };
 
@@ -703,9 +1359,8 @@ async function _arcRotateWarpInner() {
   state.blacklist = Array.isArray(state.blacklist) ? state.blacklist.filter(Boolean).slice(-200) : [];
   state.hops = Number(state.hops || 0);
 
-  const pauseFile = _arcPauseKeeper();
   let baseline = await _arcEgressTrace(8000);
-  try {
+  {
     let status = "";
     try {
       status = _execSync(`"${bin}" --accept-tos status`, { encoding: "utf8", timeout: 10000, windowsHide: true });
@@ -802,8 +1457,6 @@ async function _arcRotateWarpInner() {
     _arcRun(bin, "connect", 15000);
     const after = await _arcEgressTrace(5000);
     return { ok: false, oldIp, newIp: after.ip || "", error: "ip_unchanged: network identity could not be changed" };
-  } finally {
-    _arcResumeKeeper(pauseFile);
   }
 }
 function _arcDisableExternalGuard() {
@@ -1257,6 +1910,21 @@ function _arcRebindProxy() {
 async function _arcKeeperTick() {
   try {
     if (_arcLegacyPendingTasks().length) _arcRetireLegacy();
+    if (_arcLane && _arcLane.port > 0) {
+      const alive = await _arcPortOpen(_arcLane.port, _arcLane.host || "127.0.0.1");
+      if (alive) {
+        if (!_arcProxyLive()) _arcStartEgressProxy();
+        _arcApplyProxyEnv();
+        _arcServiceJson();
+        return;
+      }
+      _arcLaneClear();
+      try {
+        const st = _arcReadState();
+        st.lastMessage = "the proxy stopped answering, moving to the next one";
+        _arcWriteState(st);
+      } catch {}
+    }
     const bin = _arcWarpCli();
     const lane = _arcWarpLaneInfo(bin, true);
     if (lane.proxy && lane.port > 0) {
@@ -1286,6 +1954,7 @@ async function _arcKeeperTick() {
 }
 
 let _arcAutoRetryTimer = null;
+let _arcPauseRetryTimer = null;
 let _arcAutoRetries = 0;
 let _arcAutoResetting = false;
 
@@ -1308,18 +1977,38 @@ async function _arcRunAutoReset() {
   if (_arcAutoResetting) return;
   _arcAutoResetting = true;
   try {
-    const r = await _arcRotateWarp();
+    _arcRotateAuto = true;
+    let r;
+    try { r = await _arcRotateWarp(); } finally { _arcRotateAuto = false; }
     if (r && r.ok) {
       _arcAutoRetries = 0;
       try {
         const st = _arcReadState();
         st.lastAutoResetAt = Date.now();
+        st.lastError = "";
         _arcWriteState(st);
       } catch {}
       _arcRebindProxy();
       _arcServiceJson();
       executeResetLimit();
       _arcAutoRestart();
+      return;
+    }
+    if (r && r.paused) {
+      try {
+        const st = _arcReadState();
+        st.lastMessage = r.error || "auto-rotate paused: 10 rotations in a row, it tries again in 3 minutes";
+        _arcWriteState(st);
+      } catch {}
+      const retryAt = Number(r.retryAt || 0);
+      const delay = Math.max(60000, Math.min(retryAt ? retryAt - Date.now() : 180000, 180000));
+      if (!_arcPauseRetryTimer) {
+        _arcPauseRetryTimer = setTimeout(() => {
+          _arcPauseRetryTimer = null;
+          if (process.env.OPENCODE_DESKTOP_TEST_ROOT) return;
+          _arcRunAutoReset().catch(() => {});
+        }, delay);
+      }
       return;
     }
     _arcScheduleAutoRetry();
@@ -1331,7 +2020,7 @@ async function _arcRunAutoReset() {
 // Watch the app log for the wall and rotate without any click.
 async function _arcGuardTick() {
   if (process.env.OPENCODE_DESKTOP_TEST_ROOT) return;
-  if (_arcRotating || _arcAutoResetting || _arcAutoRetryTimer) return;
+  if (_arcRotating || _arcAutoResetting || _arcAutoRetryTimer || _arcPauseRetryTimer) return;
   try {
     const _arcData = _arcDataHome();
     const _arcLogDir = T.join(_arcData, "opencode", "log");
@@ -1358,6 +2047,11 @@ async function _arcGuardTick() {
     if (Date.now() - Number(st.lastAutoResetAt || 0) < 10 * 60 * 1000) return;
     _arcLastLimitAt = Date.now();
     _arcAutoRetries = 0;
+    try {
+      const q = _arcReadState();
+      q.lastMessage = "free limit reached, changing the IP while the chat waits";
+      _arcWriteState(q);
+    } catch {}
     await _arcRunAutoReset();
   } catch {}
 }
@@ -1471,6 +2165,21 @@ export function arcBoot() {
     const bin = _arcWarpCli();
     if (bin) _arcWarpLaneInfo(bin, true);
   } catch {}
+  // Bundled lane: adopt a live wireproxy WARP lane, or bring one up when no
+  // Cloudflare client is installed at all.
+  setTimeout(() => {
+    try {
+      const cur = _arcWarpDirectLoad();
+      if (cur && cur.pid && cur.port) {
+        _arcPortOpen(Number(cur.port)).then((up) => {
+          if (up) { _arcLaneSet("warp-direct", "127.0.0.1", Number(cur.port), "socks5"); return; }
+          if (!_arcWarpCli() && _arcWireproxyExe()) _arcWarpDirectRotate(_arcReadState(), "").catch(() => {});
+        }).catch(() => {});
+        return;
+      }
+      if (!_arcWarpCli() && _arcWireproxyExe()) _arcWarpDirectRotate(_arcReadState(), "").catch(() => {});
+    } catch {}
+  }, 4000);
   _arcStartEgressProxy();
   _arcInstallAll();
   setTimeout(() => {
