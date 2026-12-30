@@ -109,7 +109,11 @@ function endpointFor(state) {
 
 async function reachable(url) {
   try {
-    const res = await fetch(url, { signal: AbortSignal.timeout(PROBE_TIMEOUT_MS) })
+    // /health is answered by the bridge even while its engine child restarts.
+    // Probing / instead hit the engine and treated a transient 503 during a
+    // provider reload as a dead service, spawning a redundant second bridge.
+    const probe = `${url.replace(/\/+$/, '')}/health`
+    const res = await fetch(probe, { signal: AbortSignal.timeout(PROBE_TIMEOUT_MS) })
     return res.status < 500
   } catch {
     return false

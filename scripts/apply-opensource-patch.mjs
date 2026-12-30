@@ -163,6 +163,10 @@ function bridgeState(mainPath) {
   if (!fs.existsSync(target)) return { state: 'missing', target }
   const current = fs.readFileSync(target, 'utf8')
   if (!current.includes(BRIDGE_MARKER)) return { state: 'stale', target }
+  for (const name of BRIDGE_HELPER_FILES) {
+    const helper = path.join(path.dirname(target), name)
+    if (!fs.existsSync(helper)) return { state: 'stale', target }
+  }
   return { state: 'present', target, bytes: Buffer.byteLength(current, 'utf8'), sha256: sha256(current) }
 }
 
@@ -209,8 +213,30 @@ function installBridge(mainPath, flags) {
     }
     applied = !flags.dryRun
   }
+  const helperApplied = installBridgeHelper(info.target, flags)
   const app = installBridgeApp(info.target, flags)
-  return { ...info, state: info.state === 'present' ? (applied ? 'updated' : 'present') : 'installed', applied, bytes: Buffer.byteLength(source, 'utf8'), bridgeApp: app }
+  return { ...info, state: info.state === 'present' ? (applied ? 'updated' : 'present') : 'installed', applied, bytes: Buffer.byteLength(source, 'utf8'), bridgeHelper: helperApplied, bridgeApp: app }
+}
+
+// The bridge imports these helpers for Freebuff + Qoder sign-in and the
+// vendored Qoder protocol plugin.
+const BRIDGE_HELPER_FILES = ['freebuff-auth.mjs', 'qoder-auth.mjs', 'qoder-protocol.mjs']
+function installBridgeHelper(bridgeTarget, flags) {
+  let changed = false
+  for (const name of BRIDGE_HELPER_FILES) {
+    const source = path.join(REPO_ROOT, 'packaging', name)
+    const target = path.join(path.dirname(bridgeTarget), name)
+    if (!fs.existsSync(source)) throw new Error(`bridge helper source missing: ${source}`)
+    const content = fs.readFileSync(source, 'utf8')
+    const syntax = syntaxCheck(content, bridgeTarget)
+    if (syntax) throw new Error(`bridge helper ${name} fails node --check: ${syntax}`)
+    let current = null
+    try { current = fs.readFileSync(target, 'utf8') } catch {}
+    if (current === content) continue
+    if (!flags.dryRun) fs.writeFileSync(target, content, 'utf8')
+    if (!flags.dryRun) changed = true
+  }
+  return changed
 }
 
 // The bridge runs inside a minimal Electron app (packaging/bridge-app) so the
