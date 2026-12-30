@@ -51,6 +51,29 @@ application's own version scheme (see `app/VERSION`).
 - **Teardown.** Quitting or restarting reaps the bundled wireproxy and
   Tor children and clears the lane.
 
+### Added — Linux Qoder and Freebuff sign-in
+
+- **Qoder works on Linux without the fork engine (#41, @sang765).** The
+  egress bridge now implements Qoder device sign-in, credential persistence
+  (`<config>/opencode/arcode-qoder.json`, mode 0600), quota usage, a local
+  OpenAI-compatible proxy and `providers.qoder` registration, plus the
+  Freebuff device-code sign-in and `/providers.freebuff` route. The bridge
+  intercepts the Qoder integration/credential routes and `/_arcodeapp/qoder*`,
+  keeps the existing Freebuff sign-in and renderer patches, and the open-source
+  patch helper now keeps the bridge helper files in sync (`freebuff-auth.mjs`,
+  `qoder-auth.mjs`, `qoder-protocol.mjs`). Covered by
+  `scripts/test-qoder-auth.mjs`, `scripts/test-freebuff-auth.mjs` and
+  `scripts/test-egress-bridge.mjs`.
+
+### Changed — OpenCode engine pinned to v2.7.0
+
+- **Engine pin v2.7.0 on Linux and Windows (#42, @sang765).**
+  `scripts/fetch-engine.mjs` resolves the pinned `v2.7.0` release tag (with
+  latest fallback), `scripts/build-linux.sh`, `scripts/build.ps1`, the Linux
+  installer, smoke test and docs are updated, and the fetch-engine tests cover
+  the tagged asset, cache reuse and Windows zip staging. On Windows hosts the
+  Qoder state-mode and fetch-engine test checks are now platform-aware.
+
 ### Added - Linux desktop theme and engine cache
 
 - **Matugen GTK/Qt desktop theme (#39, @sang765).** A Linux-only Matugen kit
