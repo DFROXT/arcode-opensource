@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Checks the Linux engine default pin and versioned GitHub release resolution.
+// Checks the engine default pin and versioned GitHub release resolution on Linux and Windows.
 // Network is mocked on loopback; no external request is made.
 import fs from 'node:fs'
 import os from 'node:os'
@@ -27,18 +27,18 @@ async function check(name, fn) {
 }
 
 try {
-  await check('pins Linux default to v2.6.7 and builds versioned release URLs', () => {
-    assert(DEFAULT_LINUX_ENGINE_VERSION === '2.6.7', `default=${DEFAULT_LINUX_ENGINE_VERSION}`)
+  await check('pins Linux default to v2.7.0 and builds versioned release URLs', () => {
+    assert(DEFAULT_LINUX_ENGINE_VERSION === '2.7.0', `default=${DEFAULT_LINUX_ENGINE_VERSION}`)
     assert(
-      githubReleaseEndpoint('2.6.7') === 'https://api.github.com/repos/sst/opencode/releases/tags/v2.6.7',
-      `endpoint=${githubReleaseEndpoint('2.6.7')}`,
+      githubReleaseEndpoint('2.7.0') === 'https://api.github.com/repos/sst/opencode/releases/tags/v2.7.0',
+      `endpoint=${githubReleaseEndpoint('2.7.0')}`,
     )
     assert(
-      githubReleaseEndpoint('v2.6.7') === 'https://api.github.com/repos/sst/opencode/releases/tags/v2.6.7',
+      githubReleaseEndpoint('v2.7.0') === 'https://api.github.com/repos/sst/opencode/releases/tags/v2.7.0',
       'leading v not normalized',
     )
     assert(githubReleaseEndpoint('') === 'https://api.github.com/repos/sst/opencode/releases/latest', 'latest fallback wrong')
-    return '2.6.7 + latest fallback'
+    return '2.7.0 + latest fallback'
   })
 
   const asset = path.join(root, 'opencode')
@@ -48,7 +48,7 @@ try {
   assert(tar.status === 0, `tar fixture failed: ${tar.stderr}`)
 
   const requests = []
-  let latestTag = 'v2.6.7'
+  let latestTag = 'v2.7.0'
   const server = http.createServer((req, res) => {
     requests.push(req.url)
     const base = `http://127.0.0.1:${server.address().port}`
@@ -104,17 +104,17 @@ try {
       })
     })
 
-    await check('--version 2.6.7 requests the release tag and installs tagged asset', async () => {
+    await check('--version 2.7.0 requests the release tag and installs tagged asset', async () => {
       requests.length = 0
       const target = path.join(root, 'pinned')
-      const { out, payload } = await run(target, ['--version', '2.6.7', '--force'])
+      const { out, payload } = await run(target, ['--version', '2.7.0', '--force'])
       assert(out.status === 0, `exit ${out.status}: ${out.stderr?.trim()}`)
-      assert(requests.includes('/repos/sst/opencode/releases/tags/v2.6.7'), `requests=${requests.join(',')}`)
+      assert(requests.includes('/repos/sst/opencode/releases/tags/v2.7.0'), `requests=${requests.join(',')}`)
       assert(!requests.includes('/repos/sst/opencode/releases/latest'), 'pinned build hit latest')
       assert(requests.some((r) => r.startsWith('/asset/')), `asset not fetched: ${requests.join(',')}`)
-      assert(payload?.ok === true && payload.origin === 'github:v2.6.7', `payload=${out.stdout}`)
-      assert(payload.version === '2.6.7', `version=${payload.version}`)
-      assert(fs.readFileSync(path.join(target, 'opencode-cli.version'), 'utf8').trim() === '2.6.7', 'version file wrong')
+      assert(payload?.ok === true && payload.origin === 'github:v2.7.0', `payload=${out.stdout}`)
+      assert(payload.version === '2.7.0', `version=${payload.version}`)
+      assert(fs.readFileSync(path.join(target, 'opencode-cli.version'), 'utf8').trim() === '2.7.0', 'version file wrong')
       assert(fs.readFileSync(path.join(target, 'opencode-cli'), 'utf8').includes('mock-engine'), 'binary not installed')
       assert(/^[a-f0-9]{64}$/.test(fs.readFileSync(path.join(target, 'opencode-cli.hash'), 'utf8').trim()), 'hash file wrong')
       return 'release tag + archive verified, cached'
@@ -124,9 +124,9 @@ try {
       requests.length = 0
       const target = path.join(root, 'pinned-cached')
       // Dead API base: any network attempt would fail the run.
-      const { out, payload } = await run(target, ['--version', '2.6.7'], { ARCODE_GITHUB_API: 'http://127.0.0.1:1' })
+      const { out, payload } = await run(target, ['--version', '2.7.0'], { ARCODE_GITHUB_API: 'http://127.0.0.1:1' })
       assert(out.status === 0, `exit ${out.status}: ${out.stderr?.trim()}`)
-      assert(payload?.ok === true && payload.origin === 'cache:github:v2.6.7', `payload=${out.stdout}`)
+      assert(payload?.ok === true && payload.origin === 'cache:github:v2.7.0', `payload=${out.stdout}`)
       assert(requests.length === 0, `requests=${requests.join(',')}`)
       assert(fs.readFileSync(path.join(target, 'opencode-cli'), 'utf8').includes('mock-engine'), 'binary not installed')
       return 'served from cache'
@@ -139,7 +139,7 @@ try {
       assert(out.status === 0, `exit ${out.status}: ${out.stderr?.trim()}`)
       assert(requests.includes('/repos/sst/opencode/releases/latest'), `requests=${requests.join(',')}`)
       assert(!requests.some((r) => r.startsWith('/asset/')), `asset refetched for same tag: ${requests.join(',')}`)
-      assert(payload?.version === '2.6.7' && payload.origin === 'cache:github:v2.6.7', `payload=${out.stdout}`)
+      assert(payload?.version === '2.7.0' && payload.origin === 'cache:github:v2.7.0', `payload=${out.stdout}`)
       return 'latest endpoint + cache hit'
     })
 
@@ -152,24 +152,85 @@ try {
       assert(requests.some((r) => r === '/asset/v2.6.8/opencode-linux-x64.tar.gz'), `requests=${requests.join(',')}`)
       assert(payload?.version === '2.6.8' && payload.origin === 'github:v2.6.8', `payload=${out.stdout}`)
       assert(fs.existsSync(path.join(cacheDir, `opencode-cli-github-v2.6.8-linux-x64`)), 'new version not cached')
-      assert(fs.existsSync(path.join(cacheDir, `opencode-cli-github-v2.6.7-linux-x64`)), 'old version evicted')
-      return 'v2.6.8 fetched, v2.6.7 kept'
+      assert(fs.existsSync(path.join(cacheDir, `opencode-cli-github-v2.7.0-linux-x64`)), 'old version evicted')
+      return 'v2.6.8 fetched, v2.7.0 kept'
     })
 
     await check('corrupt cache entry is rejected and refetched', async () => {
       requests.length = 0
-      const cached = path.join(cacheDir, 'opencode-cli-github-v2.6.7-linux-x64')
+      const cached = path.join(cacheDir, 'opencode-cli-github-v2.7.0-linux-x64')
       fs.appendFileSync(cached, '\n# tampered\n')
       const target = path.join(root, 'pinned-recache')
-      const { out, payload } = await run(target, ['--version', '2.6.7'])
+      const { out, payload } = await run(target, ['--version', '2.7.0'])
       assert(out.status === 0, `exit ${out.status}: ${out.stderr?.trim()}`)
-      assert(requests.some((r) => r.startsWith('/asset/v2.6.7/')), `requests=${requests.join(',')}`)
-      assert(payload?.origin === 'github:v2.6.7', `payload=${out.stdout}`)
+      assert(requests.some((r) => r.startsWith('/asset/v2.7.0/')), `requests=${requests.join(',')}`)
+      assert(payload?.origin === 'github:v2.7.0', `payload=${out.stdout}`)
       return 'sha256 mismatch detected'
     })
   } finally {
     await new Promise((resolve) => server.close(resolve))
   }
+
+  await check('win32 platform resolves the zip asset and stages opencode-cli.exe', async () => {
+    const zipPath = path.join(root, 'win-fixture.zip')
+    const zip = spawnSync(process.platform === 'win32' ? 'tar.exe' : 'python3',
+      process.platform === 'win32'
+        ? ['-cf', zipPath, '-C', root, 'opencode.exe']
+        : ['-c', `import zipfile,sys; zipfile.ZipFile(sys.argv[1],'w').write(sys.argv[2],sys.argv[3])`, zipPath, asset, 'opencode.exe'],
+      { encoding: 'utf8' })
+    assert(zip.status === 0, `zip fixture failed: ${zip.stderr}`)
+    const winAsset = path.join(root, 'opencode-windows-x64.zip')
+    fs.copyFileSync(zipPath, winAsset)
+    const winServer = http.createServer((req, res) => {
+      if (req.url === '/repos/sst/opencode/releases/tags/v2.7.0') {
+        res.writeHead(200, { 'content-type': 'application/json' })
+        res.end(JSON.stringify({
+          tag_name: 'v2.7.0',
+          assets: [{ name: 'opencode-windows-x64.zip', browser_download_url: `http://127.0.0.1:${winServer.address().port}/asset/v2.7.0/opencode-windows-x64.zip` }],
+        }))
+        return
+      }
+      if (req.url === '/asset/v2.7.0/opencode-windows-x64.zip') {
+        res.writeHead(200, { 'content-type': 'application/zip' })
+        fs.createReadStream(winAsset).pipe(res)
+        return
+      }
+      res.writeHead(404)
+      res.end('not found')
+    })
+    await new Promise((resolve) => winServer.listen(0, '127.0.0.1', resolve))
+    try {
+      const base = `http://127.0.0.1:${winServer.address().port}`
+      const target = path.join(root, 'win32')
+      const { out, payload } = await new Promise((resolve) => {
+        const child = spawn(process.execPath, [
+          path.join(repo, 'scripts', 'fetch-engine.mjs'),
+          '--target', target, '--arch', 'x64', '--platform', 'win32', '--source', 'github',
+          '--json', '--cache', cacheDir, '--version', '2.7.0', '--force',
+        ], {
+          env: { ...process.env, ARCODE_GITHUB_API: base, ARCODE_GITHUB_REPO: 'sst/opencode' },
+          stdio: ['ignore', 'pipe', 'pipe'],
+        })
+        let stdout = ''
+        let stderr = ''
+        child.stdout.on('data', (chunk) => { stdout += chunk })
+        child.stderr.on('data', (chunk) => { stderr += chunk })
+        child.on('close', (status) => {
+          let parsed = null
+          try { parsed = JSON.parse(stdout) } catch {}
+          resolve({ out: { status, stdout, stderr }, payload: parsed })
+        })
+      })
+      assert(out.status === 0, `exit ${out.status}: ${out.stderr?.trim()}`)
+      assert(payload?.ok === true && payload.version === '2.7.0', `payload=${out.stdout}`)
+      assert(fs.readFileSync(path.join(target, 'opencode-cli.exe'), 'utf8').includes('mock-engine'), 'exe not installed')
+      assert(fs.readFileSync(path.join(target, 'opencode-cli.exe.version'), 'utf8').trim() === '2.7.0', 'version file wrong')
+      assert(/^[a-f0-9]{64}$/.test(fs.readFileSync(path.join(target, 'opencode-cli.exe.hash'), 'utf8').trim()), 'hash file wrong')
+      return 'zip asset -> opencode-cli.exe + .version + .hash'
+    } finally {
+      await new Promise((resolve) => winServer.close(resolve))
+    }
+  })
 
   const failed = results.filter((r) => !r.ok)
   console.log(`\n${failed.length ? 'FAIL' : 'PASS'}: ${results.length - failed.length}/${results.length} fetch-engine checks`)

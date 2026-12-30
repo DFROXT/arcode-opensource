@@ -188,11 +188,11 @@ else
     engine_cache=${ARCODE_ENGINE_CACHE:-$repo/vendor/engine-cache}
     printf '  cache:   %s\n' "$engine_cache"
     engine_args=(--target "$out/desktop-pkg/resources" --arch "$arch" --cache "$engine_cache")
-    # Linux releases default to the verified official v2.6.7 engine. An explicit
+    # Linux releases default to the verified official v2.7.0 engine. An explicit
     # --engine-from/source/version still overrides this pin.
     if [ -z "$engine_from" ] && [ -z "$engine_source" ] && [ -z "$engine_version" ]; then
         engine_source=github
-        engine_version=2.6.7
+        engine_version=2.7.0
     fi
     [ -n "$engine_version" ] && engine_args+=(--version "$engine_version")
     [ -n "$engine_from" ] && engine_args+=(--from "$engine_from")

@@ -198,7 +198,7 @@ Same shell, same bridge routes, different engine packaging.
 | Area | Windows x64 | Linux x64 / arm64 |
 | --- | --- | --- |
 | Desktop shell | Electron + `desktop-pkg` | same |
-| Engine | Arcode fork CLI (`opencode-cli.exe`) | stock npm OpenCode + service shim; fork-only routes answered by the bridge |
+| Engine | OpenCode v2.7.0 (`opencode-cli.exe`) | OpenCode v2.7.0 + service shim; fork-only routes answered by the bridge |
 | Egress Shield | `/_arcodeapp/egress*` on the bridge | same routes, same bridge |
 | IP methods | WARP, Tor, WireGuard, proxy pool, Worker, SSH | same; WARP needs the Cloudflare client, Tor comes from PATH or `deps/` |
 | Bundled helpers | Tor, WireProxy, curl-impersonate | WireProxy and curl-impersonate via `scripts/fetch-deps.mjs`; Tor from the distro |
@@ -207,15 +207,17 @@ Same shell, same bridge routes, different engine packaging.
 ### The engine finds itself
 
 No more `spawn .../opencode-cli ENOENT`. **[`scripts/fetch-engine.mjs`](scripts/fetch-engine.mjs)**
-resolves the Linux engine from the first source that answers:
+resolves the engine (`opencode-cli` on Linux, `opencode-cli.exe` on Windows)
+from the first source that answers:
 
 1. `--from <file>` — explicit binary
-2. `vendor/opencode-cli-linux-<arch>` — hand-placed binary
-3. npm `opencode-linux-<arch>` — official build, integrity checked
+2. `vendor/opencode-cli-<platform>-<arch>` — hand-placed binary
+3. npm `opencode-<platform>-<arch>` — official build, integrity checked
 4. [`sst/opencode`](https://github.com/sst/opencode) release asset — fallback
 
-It writes `opencode-cli`, `.version` and `.hash` next to each other, and
-`build-linux.sh` fails instead of producing a tree that dies on first session.
+It writes `<engine-name>`, `.version` and `.hash` next to each other. Both
+`build-linux.sh` and `build.ps1` pin v2.7.0 and fetch into `vendor/engine-cache/`
+per platform/version, failing instead of producing a tree that dies on first session.
 
 ### Stock-engine service shim (issue #5)
 
@@ -533,7 +535,7 @@ Nothing here is shipped yet — this is the roadmap, not a changelog entry.
 | [`src/desktop/`](src/desktop/package.json) | Readable app source + bundled assets |
 | [`scripts/apply-opensource-patch.mjs`](scripts/apply-opensource-patch.mjs) | Gate removal + stock-engine shim installer |
 | [`scripts/check-repo.mjs`](scripts/check-repo.mjs) | Repository health checks |
-| [`scripts/fetch-engine.mjs`](scripts/fetch-engine.mjs) | Linux engine resolver (vendor → npm → GitHub) |
+| [`scripts/fetch-engine.mjs`](scripts/fetch-engine.mjs) | Linux/Windows engine resolver (vendor → npm → GitHub) |
 | [`scripts/test-service-shim.mjs`](scripts/test-service-shim.mjs) | Service-shim contract tests |
 | [`scripts/verify.ps1`](scripts/verify.ps1) · [`scripts/verify-linux.sh`](scripts/verify-linux.sh) | Runtime verification |
 | [`scripts/build.ps1`](scripts/build.ps1) · [`scripts/build-linux.sh`](scripts/build-linux.sh) | Full builds |

@@ -1,21 +1,22 @@
 #!/usr/bin/env node
-// Resolve a Linux engine binary (opencode CLI) into a staged Arcode tree.
+// Resolve an OpenCode CLI engine binary into a staged Arcode tree (Linux or Windows).
 //
-// The Electron shell spawns `<app>/resources/opencode-cli` and crashes with
-// ENOENT when the file is absent. This script makes that file exist, from the
-// first source that answers:
+// The Electron shell spawns `<app>/resources/opencode-cli` (Linux) or
+// `opencode-cli.exe` (Windows) and crashes with ENOENT when the file is absent.
+// This script makes that file exist, from the first source that answers:
 //
 //   1. --from <file>                        explicit binary
-//   2. vendor/opencode-cli-linux-<arch>     hand-placed binary
-//   3. vendor/opencode-cli                  hand-placed binary, any name
+//   2. vendor/<engine-name>-<platform>-<arch> hand-placed binary
+//   3. vendor/<engine-name>                hand-placed binary, any name
 //   4. npm  opencode-<platform>-<arch>      registry package, official build
 //   5. github sst/opencode release asset    fallback when npm is unreachable
 //
-// Writes, next to the binary: opencode-cli.version (version string the shell
-// reads) and opencode-cli.hash (sha256, used by scripts/verify-linux.sh).
+// Writes, next to the binary: <engine-name>.version (version string the shell
+// reads) and <engine-name>.hash (sha256, used by verify.ps1 / verify-linux.sh).
 //
 // Usage:
 //   node scripts/fetch-engine.mjs --target build/linux/arcode/desktop-pkg/resources
+//   node scripts/fetch-engine.mjs --target app/desktop-pkg/resources --platform win32 --arch x64
 //   node scripts/fetch-engine.mjs --target <dir> --arch arm64
 //   node scripts/fetch-engine.mjs --target <dir> --from /usr/local/bin/opencode
 //   node scripts/fetch-engine.mjs --target <dir> --source npm --version 1.19.6
@@ -39,15 +40,16 @@ import { spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 
 const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
-const ENGINE_NAME = 'opencode-cli'
+const BASE_NAME = 'opencode-cli'
 const REGISTRY = process.env.ARCODE_NPM_REGISTRY || 'https://registry.npmjs.org'
 const GITHUB_API = (process.env.ARCODE_GITHUB_API || 'https://api.github.com').replace(/\/+$/, '')
 const GITHUB_REPO = process.env.ARCODE_GITHUB_REPO || 'sst/opencode'
 const GITHUB_LATEST = `${GITHUB_API}/repos/${GITHUB_REPO}/releases/latest`
 
-// Linux releases are verified with the official OpenCode v2.6.7 server API.
-// Keep the default pinned here; scripts/build-linux.sh and package.json use it.
-export const DEFAULT_LINUX_ENGINE_VERSION = '2.6.7'
+// Linux and Windows releases are verified with the official OpenCode v2.7.0 API.
+// Keep the default pinned here; build-linux.sh, build.ps1 and package.json use it.
+export const DEFAULT_LINUX_ENGINE_VERSION = '2.7.0'
+export const DEFAULT_ENGINE_VERSION = '2.7.0'
 
 export function githubReleaseEndpoint(version) {
   const tag = String(version ?? '').trim().replace(/^v/i, '')
@@ -70,6 +72,7 @@ function usage(code = 2) {
 function parseArgs(argv) {
   const opts = {
     target: '',
+    platform: process.platform === 'win32' ? 'win32' : 'linux',
     arch: process.arch === 'arm64' ? 'arm64' : 'x64',
     from: '',
     source: 'auto',
@@ -95,6 +98,7 @@ function parseArgs(argv) {
     }
     switch (arg) {
       case '--target': opts.target = next(); break
+      case '--platform': opts.platform = next(); break
       case '--arch': opts.arch = next(); break
       case '--from': opts.from = next(); break
       case '--source': opts.source = next(); break
@@ -121,6 +125,10 @@ function parseArgs(argv) {
     console.error('fetch-engine: --arch must be x64 or arm64')
     process.exit(2)
   }
+  if (!['linux', 'win32'].includes(opts.platform)) {
+    console.error('fetch-engine: --platform must be linux or win32')
+    process.exit(2)
+  }
   if (!['auto', 'vendor', 'npm', 'github'].includes(opts.source)) {
     console.error('fetch-engine: --source must be auto, vendor, npm or github')
     process.exit(2)
@@ -142,12 +150,30 @@ function isMusl() {
   return /musl/i.test(text)
 }
 
-function platformTag() {
-  // npm publishes per-platform packages: opencode-linux-x64, -arm64, -musl...
-  let tag = `opencode-linux-${opts.arch}`
-  if (isMusl()) tag += '-musl'
+function ENGINE_NAME() {
+  return opts.platform === 'win32' ? `${BASE_NAME}.exe` : BASE_NAME
+}
+
+function npmTag() {
+  // npm publishes per-platform packages: opencode-linux-x64, -win32-x64, -musl...
+  let tag = `opencode-${opts.platform}-${opts.arch}`
+  if (opts.platform === 'linux' && isMusl()) tag += '-musl'
   if (opts.variant === 'baseline') tag += '-baseline'
   return tag
+}
+
+function githubAssetName() {
+  const arch = opts.arch === 'arm64' ? 'arm64' : 'x64'
+  return opts.platform === 'win32'
+    ? `opencode-windows-${arch}.zip`
+    : `opencode-linux-${arch}.tar.gz`
+}
+
+function extractBinary(archive, workDir, wanted) {
+  if (opts.platform === 'win32') {
+    return extractWindowsZip(archive, workDir)
+  }
+  return extractTarBinary(archive, workDir, wanted)
 }
 
 async function sha256(file) {
@@ -170,7 +196,8 @@ function cacheDir() {
 }
 
 function cacheEntry(key) {
-  const tag = `opencode-cli-${key}-linux-${opts.arch}${isMusl() ? '-musl' : ''}`
+  const musl = opts.platform === 'linux' && isMusl() ? '-musl' : ''
+  const tag = `${BASE_NAME}-${key}-${opts.platform}-${opts.arch}${musl}`
   return path.join(cacheDir(), tag)
 }
 
@@ -267,7 +294,7 @@ async function download(url, dest, label) {
   return dest
 }
 
-function extractBinary(archive, workDir, wanted) {
+function extractTarBinary(archive, workDir, wanted) {
   // npm tarballs and release tarballs are both gzipped tar. Extract the whole
   // archive: the binaries are large but the temp dir is discarded afterwards.
   const res = spawnSync('tar', ['-xzf', archive, '-C', workDir], { encoding: 'utf8' })
@@ -283,18 +310,48 @@ function extractBinary(archive, workDir, wanted) {
     }
   }
   walk(workDir)
-  if (found.length === 0) throw new Error(`no binary matching ${ENGINE_NAME} inside ${path.basename(archive)}`)
+  if (found.length === 0) throw new Error(`no binary matching ${wanted} inside ${path.basename(archive)}`)
   // Prefer the shortest path: package/bin/opencode beats a nested copy.
   found.sort((a, b) => a.length - b.length)
   return found[0]
 }
 
+function extractWindowsZip(archive, workDir) {
+  // bsdtar (tar.exe on Windows) handles zip; on other hosts PowerShell's
+  // Expand-Archive or python's zipfile handles it. Try in order.
+  const commands = process.platform === 'win32'
+    ? [['tar.exe', ['-xf', archive, '-C', workDir]], ['powershell', ['-NoProfile', '-Command', `Expand-Archive -LiteralPath '${archive}' -DestinationPath '${workDir}' -Force`]]]
+    : [['python3', ['-c', 'import sys, zipfile; zipfile.ZipFile(sys.argv[1]).extractall(sys.argv[2])', archive, workDir]],
+       ['unzip', ['-o', archive, '-d', workDir]]]
+  let last = ''
+  for (const [cmd, args] of commands) {
+    const res = spawnSync(cmd, args, { encoding: 'utf8' })
+    if (res.status === 0) {
+      const found = []
+      const walk = (dir) => {
+        for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+          const full = path.join(dir, entry.name)
+          if (entry.isDirectory()) walk(full)
+          else if (/^opencode(\.exe)?$/i.test(entry.name)) found.push(full)
+        }
+      }
+      walk(workDir)
+      if (found.length === 0) throw new Error(`no opencode.exe inside ${path.basename(archive)}`)
+      found.sort((a, b) => a.length - b.length)
+      return found[0]
+    }
+    last = `${cmd}: ${(res.stderr || res.stdout || '').trim()}`
+  }
+  throw new Error(`unzip failed on ${path.basename(archive)}: ${last}`)
+}
+
 function vendorCandidates() {
+  const name = ENGINE_NAME()
   return [
-    path.join(repo, 'vendor', `opencode-cli-linux-${opts.arch}`),
-    path.join(repo, 'vendor', `opencode-cli-${opts.arch}`),
-    path.join(repo, 'vendor', 'opencode-cli'),
-    path.join(repo, 'app', 'desktop-pkg', 'resources', 'opencode-cli'),
+    path.join(repo, 'vendor', `${BASE_NAME}-${opts.platform}-${opts.arch}${opts.platform === 'win32' ? '.exe' : ''}`),
+    path.join(repo, 'vendor', `${BASE_NAME}-${opts.arch}${opts.platform === 'win32' ? '.exe' : ''}`),
+    path.join(repo, 'vendor', name),
+    path.join(repo, opts.platform === 'win32' ? 'app' : 'build/linux/arcode', 'desktop-pkg', 'resources', name),
   ]
 }
 
@@ -337,16 +394,17 @@ function readBinaryVersion(binary) {
 }
 
 async function resolveNpm() {
-  const tag = platformTag()
-  log(`  npm: ${tag}`)
+  const tag = npmTag()
   const pinned = String(opts.version || '').trim()
   if (pinned) {
     const cached = await readCache(`npm-${tag}-${pinned}`)
     if (cached) {
+      log(`  npm: ${tag}`)
       log(`  cache:  hit ${path.relative(repo, cached.file)}`)
       return { binary: cached.file, version: pinned, origin: `cache:npm:${tag}@${pinned}` }
     }
   }
+  log(`  npm: ${tag}`)
   const metaRes = await fetch(`${REGISTRY}/${tag}`, {
     headers: { 'user-agent': 'arcode-opensource/fetch-engine', accept: 'application/json' },
   })
@@ -371,8 +429,11 @@ async function resolveNpm() {
     log(`  npm: ${tag}@${version}`)
     await download(entry.dist.tarball, archive, tag)
     await verifyDist(archive, entry.dist, `npm:${tag}@${version}`)
-    const binary = extractBinary(archive, work, (name) => name === 'opencode' || name === ENGINE_NAME)
-    const copy = path.join(work, ENGINE_NAME)
+    const wanted = opts.platform === 'win32'
+      ? (name) => /^opencode(\.exe)?$/i.test(name)
+      : (name) => name === 'opencode' || name === ENGINE_NAME()
+    const binary = extractBinary(archive, work, wanted)
+    const copy = path.join(work, ENGINE_NAME())
     await fsp.copyFile(binary, copy)
     await writeCache(key, copy, { version, origin: `npm:${tag}@${version}` })
     // main() installs from here, then removes `work`.
@@ -385,16 +446,16 @@ async function resolveNpm() {
 
 async function resolveGithub() {
   const version = String(opts.version ?? '').trim().replace(/^v/i, '')
-  log(`  github: sst/opencode ${version ? `v${version}` : 'latest release'}`)
-
   // A pinned version already on disk needs no network at all.
   if (version) {
     const pinnedCached = await readCache(`github-v${version}`)
     if (pinnedCached) {
+      log(`  github: sst/opencode ${pinnedCached.tag || `v${version}`}`)
       log(`  cache:  hit ${path.relative(repo, pinnedCached.file)}`)
-      return { binary: pinnedCached.file, version, origin: `cache:github:v${version}` }
+      return { binary: pinnedCached.file, version, origin: `cache:github:v${version}`, githubTag: pinnedCached.tag || `v${version}`, fromCache: true }
     }
   }
+  log(`  github: sst/opencode ${version ? `v${version}` : 'latest release'}`)
 
   const res = await fetch(githubReleaseEndpoint(version), {
     headers: {
@@ -412,11 +473,12 @@ async function resolveGithub() {
   // the same release is reused without touching the archive asset.
   const cached = await readCache(key)
   if (cached) {
+    log(`  github: sst/opencode ${release.tag_name}`)
     log(`  cache:  hit ${path.relative(repo, cached.file)}`)
-    return { binary: cached.file, version: cached.version || releaseVersion, origin: `cache:github:v${releaseVersion}` }
+    return { binary: cached.file, version: cached.version || releaseVersion, origin: `cache:github:v${releaseVersion}`, githubTag: release.tag_name, fromCache: true }
   }
 
-  const wanted = `opencode-linux-${opts.arch}.tar.gz`
+  const wanted = githubAssetName()
   const asset = (release.assets || []).find((a) => a.name === wanted)
   if (!asset) throw new Error(`github: no asset named ${wanted} in ${release.tag_name}`)
 
@@ -424,14 +486,17 @@ async function resolveGithub() {
   try {
     const archive = path.join(work, wanted)
     await download(asset.browser_download_url, archive, wanted)
-    const binary = extractBinary(archive, work, (name) => name === 'opencode' || name === ENGINE_NAME)
-    const copy = path.join(work, ENGINE_NAME)
+    const binary = extractBinary(archive, work, opts.platform === 'win32'
+      ? (name) => /^opencode(\.exe)?$/i.test(name)
+      : (name) => name === 'opencode' || name === ENGINE_NAME())
+    const copy = path.join(work, ENGINE_NAME())
     await fsp.copyFile(binary, copy)
     await writeCache(key, copy, { version: releaseVersion, tag: release.tag_name, origin: `github:${release.tag_name}` })
     return {
       binary: copy,
       version: releaseVersion,
       origin: `github:${release.tag_name}`,
+      githubTag: release.tag_name,
       cleanup: work,
     }
   } catch (err) {
@@ -441,22 +506,21 @@ async function resolveGithub() {
 }
 
 async function install(resolved) {
-  const target = path.join(opts.target, ENGINE_NAME)
+  const target = path.join(opts.target, ENGINE_NAME())
   if (opts.dryRun) {
     log(`  would install ${resolved.origin} -> ${target}`)
     return { target, version: resolved.version, origin: resolved.origin }
   }
   await fsp.mkdir(opts.target, { recursive: true })
   await fsp.copyFile(resolved.binary, target)
-  await fsp.chmod(target, 0o755)
+  if (opts.platform !== 'win32') await fsp.chmod(target, 0o755)
 
   const hash = await sha256(target)
-  await fsp.writeFile(path.join(opts.target, `${ENGINE_NAME}.hash`), `${hash}\n`, 'utf8')
-  await fsp.writeFile(path.join(opts.target, `${ENGINE_NAME}.version`), `${resolved.version}\n`, 'utf8')
+  await fsp.writeFile(path.join(opts.target, `${ENGINE_NAME()}.hash`), `${hash}\n`, 'utf8')
+  await fsp.writeFile(path.join(opts.target, `${ENGINE_NAME()}.version`), `${resolved.version}\n`, 'utf8')
 
-  // A stale Windows artifact next to the engine confuses the shell's probe.
-  const staleExe = path.join(opts.target, `${ENGINE_NAME}.exe`)
-  if (fs.existsSync(staleExe)) await fsp.rm(staleExe, { force: true })
+  // A stale cross-platform artifact next to the engine confuses the shell's probe.
+ 
 
   return { target, version: resolved.version, origin: resolved.origin, sha256: hash }
 }
@@ -465,7 +529,7 @@ let opts = null
 
 async function main() {
   opts = parseArgs(process.argv.slice(2))
-  const existing = path.join(opts.target, ENGINE_NAME)
+  const existing = path.join(opts.target, ENGINE_NAME())
   if (fs.existsSync(existing) && !opts.force && !opts.from) {
     const version = await readInstalledVersion()
     if (opts.check) {
@@ -483,7 +547,7 @@ async function main() {
     return 1
   }
 
-  log('Resolving Linux engine binary')
+  log(`Resolving ${opts.platform === 'win32' ? 'Windows' : 'Linux'} engine binary`)
 
   let resolved = null
   const errors = []
@@ -527,7 +591,7 @@ async function main() {
     console.error('fetch-engine: no engine binary found.')
     for (const message of errors) console.error(`  ${message}`)
     console.error('')
-    console.error('Place a Linux build of the engine at one of:')
+    console.error(`Place a ${opts.platform === 'win32' ? 'Windows' : 'Linux'} build of the engine at one of:`)
     for (const candidate of vendorCandidates().slice(0, 3)) {
       console.error(`  ${path.relative(repo, candidate)}`)
     }
@@ -549,7 +613,7 @@ async function main() {
 
 async function readInstalledVersion() {
   try {
-    return (await fsp.readFile(path.join(opts.target, `${ENGINE_NAME}.version`), 'utf8')).trim() || 'unknown'
+    return (await fsp.readFile(path.join(opts.target, `${ENGINE_NAME()}.version`), 'utf8')).trim() || 'unknown'
   } catch {
     return 'unknown'
   }

@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// End-to-end smoke against a real OpenCode 2.6.7 engine on Linux.
+// End-to-end smoke against a real OpenCode 2.7.0 engine on Linux.
 //
 // Starts the engine behind the stock-engine service shim and egress bridge in
 // isolated HOME/XDG directories, points one custom provider at a local mock
@@ -40,7 +40,7 @@ if (process.platform !== 'linux') {
   process.exit(2)
 }
 if (!engine || !fs.existsSync(engine)) {
-  console.error('smoke-linux-engine: pass --engine /path/to/opencode-cli (OpenCode 2.6.7)')
+  console.error('smoke-linux-engine: pass --engine /path/to/opencode-cli (OpenCode 2.7.0)')
   process.exit(2)
 }
 
@@ -124,7 +124,7 @@ let endpoint = null
 let bridgePid = null
 let passed = false
 try {
-  if (!jsonOut) console.log('== Linux engine smoke (official 2.6.7, local mock provider)')
+  if (!jsonOut) console.log('== Linux engine smoke (official 2.7.0, local mock provider)')
   const found = await shim.ensure({ file: stateFile, version: DEFAULT_LINUX_ENGINE_VERSION, command: [engine, 'serve', '--service'], bridge: BRIDGE, env })
   endpoint = found.url
   const state = JSON.parse(await fsp.readFile(stateFile, 'utf8'))

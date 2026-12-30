@@ -479,7 +479,7 @@ await check('native opencode models are rewritten to aisdk in global config', as
   assert(saved.provider.custom.models.keep.name === 'Keep', 'existing provider clobbered')
   assert(saved.provider.opencode.models['native-one'].provider.npm === '@ai-sdk/openai-compatible', 'native npm missing')
   assert(saved.provider.opencode.models['native-one'].provider.api === 'https://opencode.ai/inference/openai/v1', 'native api missing')
-  assert(Array.isArray(saved.provider.opencode.models['native-one'].variants) && saved.provider.opencode.models['native-one'].variants.length === 0, 'variants sentinel missing (stock 2.6.7 would rebuild and drop max)')
+  assert(Array.isArray(saved.provider.opencode.models['native-one'].variants) && saved.provider.opencode.models['native-one'].variants.length === 0, 'variants sentinel missing (stock 2.7.0 would rebuild and drop max)')
   assert(saved.provider.opencode.models['aisdk-one'] === undefined, 'aisdk model needlessly rewritten')
   const second = ensureStockNativeModelConfig({
     HOME: cfgRoot,
