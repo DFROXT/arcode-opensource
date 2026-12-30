@@ -58,6 +58,16 @@ export function githubReleaseEndpoint(version) {
     : GITHUB_LATEST
 }
 
+function githubApiHeaders() {
+  const token = process.env.GITHUB_TOKEN || process.env.GH_TOKEN
+  const headers = {
+    'user-agent': 'arcode-opensource/fetch-engine',
+    accept: 'application/vnd.github+json',
+  }
+  if (token) headers.authorization = `Bearer ${token}`
+  return headers
+}
+
 function usage(code = 2) {
   const text = fs.readFileSync(fileURLToPath(import.meta.url), 'utf8')
   const lines = []
@@ -458,10 +468,7 @@ async function resolveGithub() {
   log(`  github: sst/opencode ${version ? `v${version}` : 'latest release'}`)
 
   const res = await fetch(githubReleaseEndpoint(version), {
-    headers: {
-      'user-agent': 'arcode-opensource/fetch-engine',
-      accept: 'application/vnd.github+json',
-    },
+    headers: githubApiHeaders(),
   })
   if (!res.ok) throw new Error(`github: HTTP ${res.status}`)
   const release = await res.json()

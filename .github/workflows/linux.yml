@@ -68,6 +68,8 @@ jobs:
   build:
     runs-on: ubuntu-24.04
     needs: source-check
+    env:
+      GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
     steps:
       - uses: actions/checkout@v4
 
