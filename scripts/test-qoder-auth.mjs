@@ -234,8 +234,10 @@ await check('device callback signs in, persists auth and registers provider', as
   assert(saved.auth?.uid === 'uid_stub_1', 'uid missing')
   assert(saved.auth?.deviceToken === 'device_tok' && saved.auth?.deviceRefresh === 'device_ref', 'device tokens dropped')
   assert(saved.auth?.cardName === 'Qoder Stub Card' && saved.auth?.accountId === 'acct_stub', 'account fields dropped')
-  const mode = (await fsp.stat(stateFile)).mode & 0o777
-  assert(mode === 0o600, `state file mode is ${mode.toString(8)}, expected 600`)
+  if (process.platform !== 'win32') {
+    const mode = (await fsp.stat(stateFile)).mode & 0o777
+    assert(mode === 0o600, `state file mode is ${mode.toString(8)}, expected 600`)
+  }
 
   const cfg = JSON.parse(await fsp.readFile(cfgPath, 'utf8'))
   const provider = cfg.providers?.qoder

@@ -86,7 +86,7 @@ try {
     const run = (target, args, env = {}) => new Promise((resolve) => {
       const child = spawn(process.execPath, [
         path.join(repo, 'scripts', 'fetch-engine.mjs'),
-        '--target', target, '--arch', 'x64', '--source', 'github', '--json', '--cache', cacheDir, ...args,
+        '--target', target, '--arch', 'x64', '--platform', 'linux', '--source', 'github', '--json', '--cache', cacheDir, ...args,
       ], {
         env: { ...process.env, ARCODE_GITHUB_API: base, ARCODE_GITHUB_REPO: 'sst/opencode', ...env },
         stdio: ['ignore', 'pipe', 'pipe'],
@@ -173,11 +173,16 @@ try {
 
   await check('win32 platform resolves the zip asset and stages opencode-cli.exe', async () => {
     const zipPath = path.join(root, 'win-fixture.zip')
-    const zip = spawnSync(process.platform === 'win32' ? 'tar.exe' : 'python3',
-      process.platform === 'win32'
-        ? ['-cf', zipPath, '-C', root, 'opencode.exe']
-        : ['-c', `import zipfile,sys; zipfile.ZipFile(sys.argv[1],'w').write(sys.argv[2],sys.argv[3])`, zipPath, asset, 'opencode.exe'],
-      { encoding: 'utf8' })
+    let zip
+    if (process.platform === 'win32') {
+      const winSrc = path.join(root, 'opencode.exe')
+      fs.copyFileSync(asset, winSrc)
+      zip = spawnSync('tar.exe', ['-a', '-cf', zipPath, '-C', root, 'opencode.exe'], { encoding: 'utf8' })
+    } else {
+      zip = spawnSync('python3',
+        ['-c', `import zipfile,sys; zipfile.ZipFile(sys.argv[1],'w').write(sys.argv[2],sys.argv[3])`, zipPath, asset, 'opencode.exe'],
+        { encoding: 'utf8' })
+    }
     assert(zip.status === 0, `zip fixture failed: ${zip.stderr}`)
     const winAsset = path.join(root, 'opencode-windows-x64.zip')
     fs.copyFileSync(zipPath, winAsset)
