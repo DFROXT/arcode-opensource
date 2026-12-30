@@ -383,7 +383,8 @@ fun ArcodeApp(viewModel: ArcodeViewModel) {
                                 onRemoveAttachment = viewModel::toggleContextAttachment,
                                 onOpenSettingsProviders = { viewModel.navigate(ArcodeDestination.SETTINGS) },
                                 onCopyCode = { viewModel.notify("Code copied") },
-                                onApplyCode = viewModel::applyCodeBlockToActiveFile
+                                onApplyCode = viewModel::applyCodeBlockToActiveFile,
+                                onRefreshModels = { viewModel.refreshOpenCodeModels() }
                             )
 
                             ArcodeDestination.FILES -> FilesScreen(

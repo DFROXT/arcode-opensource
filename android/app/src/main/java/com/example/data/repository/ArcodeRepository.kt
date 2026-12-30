@@ -11,6 +11,7 @@ import com.example.data.db.WorkspaceEntity
 import com.example.data.prefs.ArcodePreferences
 import com.example.data.prefs.ArcodeSettingsState
 import com.example.data.security.KeystoreSecretStore
+import com.example.engine.OpenCodeGateway
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import java.text.SimpleDateFormat
@@ -73,25 +74,10 @@ class ArcodeRepository(
         db.usageLedgerDao().observeRecentForDay(currentDayKey(resetHour))
 
     suspend fun ensureDefaultProviders() {
-        val opencodeNativeModels = listOf(
-            "deepseek-v4.1-flash-free", "deepseek-v4-flash-free",
-            "big-pickle", "grok-code",
-            "flint-v1.1-free", "flint-40b-free", "iceman-free",
-            "hy4-flash-free", "hy3-free", "hy3-preview-free",
-            "glm-5-free", "glm-5.3-flash-free", "glm-4.7-free",
-            "kimi-k2.5-free",
-            "minimax-m3-free", "minimax-m3.1-flash-free", "minimax-m2.5-free", "minimax-m2.1-free",
-            "longcat-2.5-free", "longcat-2.0-free",
-            "mimo-v2.6-flash-free", "mimo-v2.5-free", "mimo-v2-flash-free", "mimo-v2-pro-free", "mimo-v2-omni-free",
-            "nemotron-3.5-super-vl-free", "nemotron-3.5-lightning-free", "nemotron-3-ultra-free", "nemotron-3-super-free",
-            "qwen3.6-plus-free", "qwen4-max-free",
-            "step-5-preview-free",
-            "ling-3.1-flash-free", "ling-3.0-flash-free", "ling-3.0-tiny-free", "ling-3.0-flash-fin-free", "ling-2.6-flash-free",
-            "ring-2.6-1t-free", "laguna-s-2.1-free", "north-mini-code-free",
-            "seaglass-alpha-free", "tidepool-alpha-free", "pulse-alpha-free",
-            "inkling-2-small-free", "ll-alpha-free", "cat-jam-free", "exo-free", "beam-free",
-            "fledge-alpha-free", "space-bunny-free", "trinity-large-preview-free", "x-preview-f-free"
-        ).joinToString(",")
+        // Live free-tier catalog (mirrors GET /inference/openai/v1/models, cost 0).
+        // Refreshed against the gateway on startup; stale IDs are pruned here so
+        // existing installs never keep dead models from earlier builds.
+        val opencodeNativeModels = OpenCodeGateway.builtInFreeModels.joinToString(",")
 
         val defaults = listOf(
             ProviderConfigEntity(
@@ -179,7 +165,25 @@ class ArcodeRepository(
             val existing = db.providerDao().getById(p.id)
             if (existing == null) {
                 db.providerDao().upsert(p)
-            } else if (p.id == "opencode" || p.id == "openrouter" || p.id == "local_litert") {
+            } else if (p.id == "opencode") {
+                // Gateway catalog is authoritative: drop stale IDs from old
+                // installs instead of unioning them forever.
+                val nextDefault = if (existing.defaultModel.trim().isEmpty() ||
+                    existing.defaultModel.trim() !in p.availableModelsCsv.split(',')
+                ) {
+                    p.defaultModel
+                } else {
+                    existing.defaultModel
+                }
+                if (existing.availableModelsCsv != p.availableModelsCsv || existing.defaultModel != nextDefault) {
+                    db.providerDao().upsert(
+                        existing.copy(
+                            availableModelsCsv = p.availableModelsCsv,
+                            defaultModel = nextDefault
+                        )
+                    )
+                }
+            } else if (p.id == "openrouter" || p.id == "local_litert") {
                 val merged = (existing.availableModelsCsv.split(',') + p.availableModelsCsv.split(','))
                     .map { it.trim() }.filter { it.isNotEmpty() }.distinct().joinToString(",")
                 if (merged != existing.availableModelsCsv) {

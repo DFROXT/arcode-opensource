@@ -84,6 +84,8 @@ data class ClassifiedAiError(
 object AiErrorClassifier {
     private val quotaKeywords = listOf(
         "free usage limit",
+        "freeusagelimiterror",
+        "freeusagelimit",
         "usage limit reached",
         "insufficient_quota",
         "quota exceeded",
@@ -164,10 +166,13 @@ object AiErrorClassifier {
 
         if (!isLocalProvider && quotaKeywords.any { lower.contains(it) }) {
             val label = providerName.ifBlank { "Provider" }
-            val waitHint = retryAfter?.let { " Retry after ~${it}s." } ?: ""
+            val waitHint = retryAfter?.let {
+                val clock = OpenCodeGateway.resetClock(System.currentTimeMillis(), it)
+                " Free usage resets at $clock."
+            } ?: ""
             return ClassifiedAiError(
                 kind = AiErrorKind.QUOTA_EXHAUSTED,
-                userMessage = "$label cloud free usage limit reached (not your local Arcode counter).$waitHint Use Local AI Mode, switch provider, or add an API key.",
+                userMessage = "Free limit reached on $label (not your local Arcode counter).$waitHint Connect a provider or subscribe to Go to continue, or switch to Local AI.",
                 rawMessage = cleanRaw,
                 httpCode = if (httpCode > 0) httpCode else 429,
                 retryAfterSeconds = retryAfter ?: 300,
@@ -202,7 +207,10 @@ object AiErrorClassifier {
             )
         }
 
-        if (httpCode == 404 || lower.contains("model_not_found") || lower.contains("does not exist")) {
+        if (httpCode == 404 || lower.contains("model_not_found") || lower.contains("does not exist") ||
+            lower.contains("model is unavailable") || lower.contains("unrecognized model") ||
+            lower.contains("no such model") || lower.contains("unknown model")
+        ) {
             return ClassifiedAiError(
                 kind = AiErrorKind.MODEL_NOT_FOUND,
                 userMessage = "Selected model is unavailable on $providerName. Pick another model or refresh models.",

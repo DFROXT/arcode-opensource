@@ -1,5 +1,8 @@
 package com.example
 
+import com.example.engine.AiErrorClassifier
+import com.example.engine.AiErrorKind
+import com.example.engine.OpenCodeGateway
 import com.example.engine.SecretRedactor
 import com.example.engine.ToolCallParser
 import com.example.engine.WorkspaceTools
@@ -19,6 +22,84 @@ import kotlin.io.path.createTempDirectory
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [36])
 class ArcodeCoreTest {
+
+    @Test
+    fun openCodeGatewayCatalogKeepsOnlyFreeChatModels() {
+        val sample = """
+            {
+              "data": [
+                {"id":"deepseek-v4.1-flash-free","type":"chat",
+                 "cost":{"text":{"input":{"price":0},"output":{"price":0}}}},
+                {"id":"paid-model","type":"chat",
+                 "cost":{"text":{"input":{"price":1},"output":{"price":2}}}},
+                {"id":"embed-only","type":"embedding"},
+                {"id":"big-pickle","type":"chat",
+                 "cost":{"text":{"input":{"price":0},"output":{"price":0}}}}
+              ]
+            }
+        """.trimIndent()
+        val ids = OpenCodeGateway.parseFreeChatModels(sample)
+        assertEquals(listOf("deepseek-v4.1-flash-free", "big-pickle"), ids)
+        assertTrue(OpenCodeGateway.builtInFreeModels.contains("deepseek-v4.1-flash-free"))
+        assertFalse(OpenCodeGateway.builtInFreeModels.contains("deepseek-v4-flash-free"))
+        assertFalse(OpenCodeGateway.builtInFreeModels.contains("grok-code"))
+    }
+
+    @Test
+    fun openCodeGatewayHeadersMatchDesktopWireFormat() {
+        val fp = OpenCodeGateway.newFingerprint()
+        val ses = OpenCodeGateway.deriveSessionId(fp.nonce, fp.stamped, "seed-1")
+        assertEquals(ses, OpenCodeGateway.deriveSessionId(fp.nonce, fp.stamped, "seed-1"))
+        assertTrue(ses.startsWith("ses_"))
+        assertEquals(4 + 12 + 14, ses.length)
+        assertTrue(OpenCodeGateway.deriveProjectId(fp.nonce, "global").length == 40)
+
+        val public = OpenCodeGateway.gatewayHeaders(fp, "seed-1", "global", 0, null)
+        assertEquals("Bearer public", public["Authorization"])
+        assertTrue(public["x-opencode-session-id"]!!.startsWith("ses_"))
+        assertTrue(public.containsKey("x-opencode-project"))
+        assertTrue(public.containsKey("x-opencode-client"))
+
+        val keyed = OpenCodeGateway.gatewayHeaders(fp, "seed-1", "global", 0, "Bearer user-key")
+        assertEquals("Bearer user-key", keyed["Authorization"])
+
+        val hop = OpenCodeGateway.gatewayHeaders(fp, "seed-1", "global", 1, "Bearer user-key")
+        assertEquals("Bearer public", hop["Authorization"])
+        assertFalse(hop["x-opencode-session-id"] == public["x-opencode-session-id"])
+    }
+
+    @Test
+    fun openCodeGatewayDetectsGatewayErrors() {
+        assertTrue(OpenCodeGateway.isGatewayUrl("https://opencode.ai/inference/openai/v1"))
+        assertFalse(OpenCodeGateway.isGatewayUrl("https://api.openai.com/v1"))
+        assertTrue(OpenCodeGateway.isQuotaLimit(429, "FreeUsageLimitError"))
+        assertTrue(OpenCodeGateway.isQuotaLimit(200, "free usage limit reached"))
+        assertFalse(OpenCodeGateway.isQuotaLimit(200, "ok"))
+        assertTrue(OpenCodeGateway.isModelUnavailable(400, "Upstream request failed: Model is unavailable."))
+        assertFalse(OpenCodeGateway.isModelUnavailable(429, "FreeUsageLimitError"))
+    }
+
+    @Test
+    fun classifierMapsGatewayErrorsToQuotaAndModelNotFound() {
+        val quota = AiErrorClassifier.classify(
+            rawMessage = "FreeUsageLimitError",
+            httpCode = 429,
+            retryAfterHeader = "3600",
+            providerName = "OpenCode Native (Arcode Models)"
+        )
+        assertEquals(AiErrorKind.QUOTA_EXHAUSTED, quota.kind)
+        assertTrue(quota.isProviderQuota)
+        assertTrue(quota.userMessage.contains("Free usage resets at"))
+        assertEquals(3600, quota.retryAfterSeconds)
+
+        val gone = AiErrorClassifier.classify(
+            rawMessage = "Upstream request failed: Model is unavailable.",
+            httpCode = 400,
+            providerName = "OpenCode Native (Arcode Models)"
+        )
+        assertEquals(AiErrorKind.MODEL_NOT_FOUND, gone.kind)
+        assertFalse(gone.isProviderQuota)
+    }
 
     @Test
     fun allOriginalThemesLoaded() {
@@ -82,7 +163,8 @@ class ArcodeCoreTest {
         assertTrue(quota.isProviderQuota)
         assertTrue(quota.shouldFallbackToLocal)
         assertEquals(120, quota.retryAfterSeconds)
-        assertTrue(quota.userMessage.contains("not your local Arcode counter"))
+        assertTrue(quota.userMessage.contains("Free limit reached"))
+        assertTrue(quota.userMessage.contains("Free usage resets at"))
     }
 
     @Test

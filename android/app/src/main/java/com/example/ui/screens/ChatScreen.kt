@@ -110,7 +110,8 @@ fun ChatScreen(
     onRemoveAttachment: (String) -> Unit,
     onOpenSettingsProviders: () -> Unit,
     onCopyCode: () -> Unit,
-    onApplyCode: (String) -> Unit
+    onApplyCode: (String) -> Unit,
+    onRefreshModels: () -> Unit = {}
 ) {
     val palette = LocalArcodePalette.current
     var composerText by remember { mutableStateOf("") }
@@ -421,6 +422,21 @@ fun ChatScreen(
                             containerColor = palette.surfaceRaised,
                             modifier = Modifier.heightIn(max = 380.dp)
                         ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable {
+                                        modelMenuOpen = false
+                                        onRefreshModels()
+                                    }
+                                    .padding(horizontal = 12.dp, vertical = 8.dp)
+                                    .testTag("refresh_models_action")
+                            ) {
+                                Icon(Icons.Outlined.Refresh, null, tint = palette.primary, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(8.dp))
+                                Text("Refresh Arcode Models", fontSize = 12.sp, color = palette.primary)
+                            }
                             OutlinedTextField(
                                 value = modelSearch,
                                 onValueChange = { modelSearch = it },

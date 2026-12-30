@@ -1,7 +1,8 @@
 # Full portable runtime — distributed through GitHub Releases.
 # electron.exe (~235 MB), opencode-cli.exe (~258 MB) and freebuff.exe (~127 MB)
 # exceed GitHub's 100 MB per-file hard limit.
-app/
+# Anchored: android/app is source, not the desktop runtime tree.
+/app/
 
 # Built artifacts attached to GitHub Releases (checksums stay tracked)
 release/*.zip

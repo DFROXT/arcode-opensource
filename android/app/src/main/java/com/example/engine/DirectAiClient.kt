@@ -5,6 +5,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import okhttp3.Call
 import okhttp3.Callback
@@ -66,6 +68,7 @@ class DirectAiClient {
             return@withContext ConnectionTestResult(false, 0, "Base URL is required.")
         }
         val start = System.currentTimeMillis()
+        val gateway = OpenCodeGateway.isGatewayUrl(base)
         try {
             val req = when (provider.type) {
                 "gemini" -> {
@@ -81,7 +84,19 @@ class DirectAiClient {
                 }
                 else -> {
                     val b = Request.Builder().url("$base/models")
-                    if (apiKey.isNotBlank()) b.header("Authorization", "Bearer $apiKey")
+                    if (gateway) {
+                        val fp = OpenCodeGateway.newFingerprint()
+                        val headers = OpenCodeGateway.gatewayHeaders(
+                            fp = fp,
+                            sessionSeed = "models-${System.currentTimeMillis()}",
+                            projectSeed = "models",
+                            hop = 0,
+                            baseAuthHeader = if (apiKey.isBlank()) null else "Bearer $apiKey"
+                        )
+                        headers.forEach { (k, v) -> b.header(k, v) }
+                    } else if (apiKey.isNotBlank()) {
+                        b.header("Authorization", "Bearer $apiKey")
+                    }
                     b.get().build()
                 }
             }
@@ -92,7 +107,11 @@ class DirectAiClient {
                     val detail = parseErrorMessage(bodyStr).ifBlank { "HTTP ${res.code} ${res.message}" }
                     return@withContext ConnectionTestResult(false, latency, detail)
                 }
-                val models = parseModelsResponse(provider.type, bodyStr)
+                val models = if (gateway) {
+                    OpenCodeGateway.parseFreeChatModels(bodyStr)
+                } else {
+                    parseModelsResponse(provider.type, bodyStr)
+                }
                 val msg = if (models.isNotEmpty()) {
                     "Connected (${models.size} models discovered)"
                 } else {
@@ -116,6 +135,20 @@ class DirectAiClient {
         systemPrompt: String,
         messages: List<EngineMessage>,
         stream: Boolean = true
+    ): Flow<AiStreamEvent> {
+        if (OpenCodeGateway.isGatewayUrl(provider.baseUrl)) {
+            return streamGatewayChat(provider, apiKey, modelId, systemPrompt, messages, stream)
+        }
+        return streamChatLegacy(provider, apiKey, modelId, systemPrompt, messages, stream)
+    }
+
+    private fun streamChatLegacy(
+        provider: ProviderConfigEntity,
+        apiKey: String,
+        modelId: String,
+        systemPrompt: String,
+        messages: List<EngineMessage>,
+        stream: Boolean
     ): Flow<AiStreamEvent> = callbackFlow {
         val base = provider.baseUrl.trim().trimEnd('/')
         if (base.isEmpty()) {
@@ -230,6 +263,170 @@ class DirectAiClient {
             call.cancel()
             activeCall.compareAndSet(call, null)
         }
+    }
+
+    /**
+     * Mirrors the desktop engine's gateway path:
+     * - `Bearer public` (or the user's key when supplied)
+     * - per-install fingerprint headers (`oc-wire-ses` / `oc-wire-proj`)
+     * - up to 4 inline `#hop` retries on `FreeUsageLimitError`
+     * - failover to the next free model when the gateway reports a model gone
+     */
+    private fun streamGatewayChat(
+        provider: ProviderConfigEntity,
+        apiKey: String,
+        modelId: String,
+        systemPrompt: String,
+        messages: List<EngineMessage>,
+        stream: Boolean
+    ): Flow<AiStreamEvent> = callbackFlow {
+        val base = provider.baseUrl.trim().trimEnd('/')
+        val job = launch(Dispatchers.IO) {
+            val fp = OpenCodeGateway.newFingerprint()
+            val sessionSeed = "android-${System.currentTimeMillis()}-${java.util.UUID.randomUUID().toString().take(8)}"
+            val projectSeed = "global"
+            val authHeader = apiKey.trim().takeIf { it.isNotEmpty() }?.let { "Bearer $it" }
+            val candidates = mutableListOf(modelId.trim().ifEmpty { OpenCodeGateway.DEFAULT_MODEL })
+            candidates.addAll(
+                OpenCodeGateway.alternateFreeModels(provider, candidates.first()).take(3)
+            )
+            var lastError: AiStreamEvent.Error? = null
+            var completed = false
+            outer@ for (candidate in candidates) {
+                if (!isActive) break
+                var retryNextModel = false
+                for (hop in 0..OpenCodeGateway.MAX_LIMIT_HOPS) {
+                    if (!isActive) break
+                    val headers = OpenCodeGateway.gatewayHeaders(
+                        fp = fp,
+                        sessionSeed = sessionSeed,
+                        projectSeed = projectSeed,
+                        hop = hop,
+                        baseAuthHeader = authHeader
+                    )
+                    val req = buildGatewayRequest(base, candidate, systemPrompt, messages, stream, headers)
+                    val call = client.newCall(req)
+                    activeCall.set(call)
+                    var success = false
+                    var limitHit = false
+                    try {
+                        call.execute().use { res ->
+                            val code = res.code
+                            if (res.isSuccessful) {
+                                success = true
+                                if (!stream) {
+                                    val raw = res.body?.string().orEmpty()
+                                    parseNonStreaming("openai", raw).forEach { trySend(it) }
+                                    trySend(AiStreamEvent.Done())
+                                } else {
+                                    val bodyStream = res.body?.byteStream()
+                                    if (bodyStream == null) {
+                                        success = false
+                                        lastError = AiStreamEvent.Error("Empty response body", httpCode = code)
+                                    } else {
+                                        BufferedReader(InputStreamReader(bodyStream, Charsets.UTF_8)).use { reader ->
+                                            var line: String?
+                                            while (reader.readLine().also { line = it } != null) {
+                                                if (call.isCanceled()) break
+                                                val l = line!!.trim()
+                                                if (!l.startsWith("data:")) continue
+                                                val data = l.removePrefix("data:").trim()
+                                                if (data.isEmpty()) continue
+                                                if (data == "[DONE]") break
+                                                parseSseEvent("openai", data).forEach { trySend(it) }
+                                            }
+                                        }
+                                        trySend(AiStreamEvent.Done(if (call.isCanceled()) "stopped" else "stop"))
+                                    }
+                                }
+                            } else {
+                                val bodyStr = res.body?.string().orEmpty()
+                                val msg = parseErrorMessage(bodyStr).ifBlank { "HTTP $code" }
+                                val retry = OpenCodeGateway.parseRetryAfterSeconds(res.header("retry-after"))
+                                when {
+                                    OpenCodeGateway.isQuotaLimit(code, msg) -> {
+                                        lastError = AiStreamEvent.Error(msg, code, retry, AiErrorKind.QUOTA_EXHAUSTED)
+                                        limitHit = true
+                                    }
+                                    OpenCodeGateway.isModelUnavailable(code, msg) -> {
+                                        lastError = AiStreamEvent.Error(msg, code, retry, AiErrorKind.MODEL_NOT_FOUND)
+                                        retryNextModel = true
+                                    }
+                                    code == 401 || code == 403 -> {
+                                        lastError = AiStreamEvent.Error(msg, code, retry, AiErrorKind.AUTH_REQUIRED)
+                                    }
+                                    code == 429 -> {
+                                        lastError = AiStreamEvent.Error(msg, code, retry, AiErrorKind.RATE_LIMITED)
+                                        limitHit = true
+                                    }
+                                    else -> {
+                                        lastError = AiStreamEvent.Error(msg, code, retry, AiErrorKind.OTHER)
+                                    }
+                                }
+                            }
+                        }
+                    } catch (e: Exception) {
+                        if (!call.isCanceled()) {
+                            lastError = AiStreamEvent.Error(
+                                e.message ?: "Gateway connection failed.",
+                                kind = AiErrorKind.NETWORK_OFFLINE
+                            )
+                        }
+                    } finally {
+                        activeCall.compareAndSet(call, null)
+                    }
+                    if (success) {
+                        completed = true
+                        break@outer
+                    }
+                    if (retryNextModel) break
+                    if (limitHit && hop < OpenCodeGateway.MAX_LIMIT_HOPS) {
+                        kotlinx.coroutines.delay(200L * (hop + 1))
+                        continue
+                    }
+                    // Non-limit failure: no benefit in hopping or switching models.
+                    break@outer
+                }
+            }
+            if (!completed) {
+                trySend(lastError ?: AiStreamEvent.Error("OpenCode gateway request failed.", kind = AiErrorKind.OTHER))
+            }
+            close()
+        }
+        awaitClose {
+            activeCall.getAndSet(null)?.cancel()
+            job.cancel()
+        }
+    }
+
+    private fun buildGatewayRequest(
+        base: String,
+        modelId: String,
+        systemPrompt: String,
+        messages: List<EngineMessage>,
+        stream: Boolean,
+        headers: Map<String, String>
+    ): Request {
+        val arr = JSONArray()
+        if (systemPrompt.isNotBlank()) {
+            arr.put(JSONObject().put("role", "system").put("content", systemPrompt))
+        }
+        messages.forEach { m ->
+            val role = if (m.role == "tool") "user" else m.role
+            arr.put(JSONObject().put("role", role).put("content", m.content))
+        }
+        val payload = JSONObject()
+            .put("model", modelId)
+            .put("messages", arr)
+            .put("stream", stream)
+        if (stream) {
+            payload.put("stream_options", JSONObject().put("include_usage", true))
+        }
+        val b = Request.Builder()
+            .url("$base/chat/completions")
+            .post(payload.toString().toRequestBody(jsonMedia))
+        headers.forEach { (k, v) -> b.header(k, v) }
+        return b.build()
     }
 
     private fun buildOpenAiRequest(

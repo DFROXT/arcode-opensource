@@ -32,6 +32,7 @@ import com.example.engine.LocalModelCatalog
 import com.example.engine.LocalModelManager
 import com.example.engine.LocalModelSpec
 import com.example.engine.ModelDownloadProgress
+import com.example.engine.OpenCodeGateway
 import com.example.engine.OpenCodeHealth
 import com.example.engine.OpenCodeServerClient
 import com.example.engine.ParsedToolCall
@@ -258,6 +259,7 @@ class ArcodeViewModel(application: Application) : AndroidViewModel(application) 
             refreshUsageSummary()
             localModelManager.refreshInstalled()
             scanLocalEndpoints(silent = true)
+            refreshOpenCodeModels(silent = true)
         }
         viewModelScope.launch {
             var lastProxy: Triple<Boolean, String, Int>? = null
@@ -1777,11 +1779,75 @@ class ArcodeViewModel(application: Application) : AndroidViewModel(application) 
             val result = directAi.testConnectionAndDiscoverModels(provider, apiKey)
             _providerTestResults.update { it + (provider.id to result) }
             if (result.ok && result.discoveredModels.isNotEmpty()) {
-                val merged = (result.discoveredModels + provider.availableModelsCsv.split(','))
-                    .map { it.trim() }.filter { it.isNotEmpty() }.distinct().take(120)
-                db.providerDao().upsert(provider.copy(availableModelsCsv = merged.joinToString(",")))
+                val nextCsv = if (OpenCodeGateway.isGatewayUrl(provider.baseUrl)) {
+                    // Gateway catalog is authoritative: replace, don't union stale IDs.
+                    result.discoveredModels.joinToString(",")
+                } else {
+                    (result.discoveredModels + provider.availableModelsCsv.split(','))
+                        .map { it.trim() }.filter { it.isNotEmpty() }.distinct().take(120).joinToString(",")
+                }
+                val nextDefault = if (provider.defaultModel.trim().isEmpty() ||
+                    provider.defaultModel.trim() !in nextCsv.split(',')
+                ) {
+                    result.discoveredModels.firstOrNull() ?: provider.defaultModel
+                } else {
+                    provider.defaultModel
+                }
+                val updated = provider.copy(availableModelsCsv = nextCsv, defaultModel = nextDefault)
+                db.providerDao().upsert(updated)
+                if (provider.id == "opencode") {
+                    reconcileGatewayActiveModel(updated, s.activeModelId, result.discoveredModels)
+                }
             }
             notify("${provider.name}: ${result.message}")
+        }
+    }
+
+    /** Refresh the live Arcode Models free catalog from the opencode gateway. */
+    fun refreshOpenCodeModels(silent: Boolean = false) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val s = settings.value
+            directAi.configureProxy(s.proxyEnabled, s.proxyHost, s.proxyPort)
+            val provider = db.providerDao().getById("opencode") ?: return@launch
+            val apiKey = secrets.getSecret(KeystoreSecretStore.providerApiKey(provider.id))
+            val result = directAi.testConnectionAndDiscoverModels(provider, apiKey)
+            if (!silent) notify("Arcode Models: ${result.message}")
+            if (!result.ok || result.discoveredModels.isEmpty()) {
+                if (!silent) _providerTestResults.update { it + (provider.id to result) }
+                return@launch
+            }
+            _providerTestResults.update { it + (provider.id to result) }
+            val liveCsv = OpenCodeGateway.normalizeCatalogCsv(result.discoveredModels)
+            val nextDefault = if (provider.defaultModel.trim() in result.discoveredModels) {
+                provider.defaultModel.trim()
+            } else {
+                result.discoveredModels.firstOrNull { it == OpenCodeGateway.DEFAULT_MODEL }
+                    ?: result.discoveredModels.first()
+            }
+            val updated = provider.copy(
+                baseUrl = OpenCodeGateway.API_BASE,
+                availableModelsCsv = liveCsv,
+                defaultModel = nextDefault,
+                updatedAt = System.currentTimeMillis()
+            )
+            db.providerDao().upsert(updated)
+            reconcileGatewayActiveModel(updated, s.activeModelId, result.discoveredModels)
+            if (!silent) notify("Arcode Models refreshed: ${result.discoveredModels.size} free models")
+        }
+    }
+
+    /** If the active model was pruned by a catalog refresh, move to a live one. */
+    private suspend fun reconcileGatewayActiveModel(
+        provider: ProviderConfigEntity,
+        activeModelId: String,
+        liveModels: List<String>
+    ) {
+        val active = activeModelId.trim()
+        val stale = active.isEmpty() || active !in liveModels
+        if (settings.value.activeProviderId == provider.id && stale) {
+            val replacement = provider.defaultModel.ifBlank { liveModels.firstOrNull() ?: return }
+            repo.prefs.update { it.copy(activeModelId = replacement) }
+            notify("Switched to $replacement (previous free model was retired)")
         }
     }
 
