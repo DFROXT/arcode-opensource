@@ -71,26 +71,39 @@ fi
 say "installing to $PREFIX"
 ( cd -- "$SRC" && bash installer/linux/install.sh --from "$TREE" --prefix "$PREFIX" --no-desktop )
 
-# --- `m` launcher ------------------------------------------------------------
-mkdir -p -- "$PREFIX/bin"
+# --- TUI + `m` launcher ----------------------------------------------------
+TUI_SRC="$SRC/scripts/morgue-tui.mjs"
+[ -f "$TUI_SRC" ] || die "TUI source missing: $TUI_SRC"
+if ! command -v node >/dev/null 2>&1; then
+    die "node is required for the MORGUE TUI (install nodejs >= 18)"
+fi
+mkdir -p -- "$PREFIX/bin" "$PREFIX/lib/arcode"
+cp -- "$TUI_SRC" "$PREFIX/lib/arcode/morgue-tui.mjs"
+chmod 644 -- "$PREFIX/lib/arcode/morgue-tui.mjs"
+
 cat > "$PREFIX/bin/m" <<'LAUNCH'
 #!/usr/bin/env bash
-# MORGUE launcher: `m` opens MORGUE in the current directory.
+# MORGUE launcher: `m` opens the MORGUE TUI in the current directory.
+# Set MORGUE_GUI=1 to launch the Electron desktop app instead.
 set -euo pipefail
-APP_ROOT="${MORGUE_HOME:-$HOME/.local/lib/arcode}"
-if [ -x /usr/local/lib/arcode/desktop-pkg/resources/opencode-cli ]; then
-    APP_ROOT=/usr/local/lib/arcode
+APP_ROOT="${MORGUE_HOME:-__PREFIX__/lib/arcode}"
+if [ ! -x "$APP_ROOT/desktop-pkg/resources/opencode-cli" ]; then
+    for cand in /usr/local/lib/arcode "$HOME/.local/lib/arcode"; do
+        if [ -x "$cand/desktop-pkg/resources/opencode-cli" ]; then APP_ROOT="$cand"; break; fi
+    done
 fi
-if [ "${MORGUE_TUI:-0}" != "1" ] && { [ -n "${DISPLAY:-}" ] || [ -n "${WAYLAND_DISPLAY:-}" ]; } \
+if [ "${MORGUE_GUI:-0}" = "1" ] && { [ -n "${DISPLAY:-}" ] || [ -n "${WAYLAND_DISPLAY:-}" ]; } \
    && [ -x "$APP_ROOT/electron/electron" ]; then
     exec "$APP_ROOT/bin/arcode" "$@" 2>/dev/null || exec "$APP_ROOT/arcode" "$@"
 fi
-ENGINE="$APP_ROOT/desktop-pkg/resources/opencode-cli"
-[ -x "$ENGINE" ] || ENGINE="$(command -v opencode 2>/dev/null || true)"
-[ -n "$ENGINE" ] && [ -x "$ENGINE" ] || { echo "morgue: engine missing; reinstall with the curl one-liner" >&2; exit 1; }
+TUI="$APP_ROOT/morgue-tui.mjs"
+[ -f "$TUI" ] || TUI="__PREFIX__/lib/arcode/morgue-tui.mjs"
+[ -f "$TUI" ] || { echo "morgue: TUI missing; reinstall with the curl one-liner" >&2; exit 1; }
+export MORGUE_ENGINE="${MORGUE_ENGINE:-$APP_ROOT/desktop-pkg/resources/opencode-cli}"
 export MORGUE=1
-exec "$ENGINE" "$@"
+exec node "$TUI" "$@"
 LAUNCH
+sed -i "s|__PREFIX__|$PREFIX|g" "$PREFIX/bin/m"
 chmod 755 -- "$PREFIX/bin/m"
 
 # make sure the prefix bin is on PATH for future shells
