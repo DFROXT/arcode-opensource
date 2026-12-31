@@ -56,7 +56,10 @@
     var net = f.network || {};
     var hours = num(q.hoursRemaining), bucks = num(q.freebucksRemaining);
     var hasAny = hours != null || bucks != null || q.resetAt != null;
-    if (!fb.connected && !hasAny) return null;
+    // Periodic ticks only record when there is Freebuff data; an explicit
+    // "Sample now" records the current snapshot even when Freebuff is offline
+    // (quota fields null, network shield/location still captured).
+    if (!force && !fb.connected && !hasAny) return null;
     var row = {
       t: Date.now(),
       hours: hours,

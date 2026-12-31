@@ -34,6 +34,11 @@ application's own version scheme (see `app/VERSION`).
   Library, Usage Ledger, Session Exporter, DOM X-Ray and Self-Test.
   Docs: `docs/ARCODE-TESTING-ADDON.md`; self-check:
   `node scripts/arcode-testing-tool.mjs`.
+- **Usage Ledger explicit sample works offline.** `Usage Ledger -> Sample now`
+  records the current Fuel snapshot even when Freebuff is not connected
+  (quota fields stay null, network shield/location are kept); periodic 30 s
+  samples still only record when Freebuff data is available. The live gate
+  (`--live`) now passes 117/117 and the exe smoke (`--exe`) 89/89.
 - **Glassmorphism theme.** New `out/renderer/glassmorphism.css` plus matching
   renderer tokens/theme entry (Midnight glass): translucent layers, accent
   `#619bff`, boot background `#05070d` in `index.html` and
