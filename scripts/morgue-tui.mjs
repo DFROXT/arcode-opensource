@@ -36,6 +36,7 @@ const MODES = [
 ];
 
 const SEALED = /(?:opencode\/)?(?:big-pickle|deepseek-v4\.1-flash-free|crux-alpha-free|nemotron-3\.5-super-vl-free|mimo-v2\.6-flash-free)/gi;
+const LIMIT_RE = /(?:rate[\s_-]*limit|too many requests|\b429\b|quota|usage limit|limit (?:reached|exceeded)|exceeded.{0,20}limit|capacity)/i;
 function sanitize(s) {
   return String(s == null ? "" : s).replace(SEALED, "[sealed]");
 }
@@ -207,6 +208,7 @@ function savePrefs() {
       mode: MODES[state.modeIdx] ? MODES[state.modeIdx].id : "build",
       showThinking: !!state.showThinking,
       alwaysAllowShell: !!state.alwaysAllowShell,
+      swarmSlots: Array.isArray(state.swarmSlots) ? state.swarmSlots : null,
       history: state.history.slice(-300),
     };
     fs.writeFileSync(STATE_FILE, JSON.stringify(data, null, 2));
@@ -257,6 +259,7 @@ const state = {
   modeIdx: prefsIndex(MODES, prefs.mode, 0),
   showThinking: !!prefs.showThinking,
   alwaysAllowShell: !!prefs.alwaysAllowShell,
+  swarmSlots: Array.isArray(prefs.swarmSlots) ? prefs.swarmSlots.filter((n) => Number.isInteger(n) && n >= 0 && n < SLOTS.length) : null,
   view: "transcript",
   items: [],
   blocks: new Map(),
@@ -282,6 +285,10 @@ const state = {
   lastResponse: "",
   lastCursorVisible: true,
   gen: 0,
+  lanes: [],
+  laneSeq: 0,
+  swarmSlots: Array.isArray(prefs.swarmSlots) && prefs.swarmSlots.length ? prefs.swarmSlots : [Math.max(0, prefsIndex(SLOTS, prefs.slot, 1)), 0].filter((v, i, a) => a.indexOf(v) === i),
+  swarmPickerOpen: false,
 };
 let T = buildTheme(THEMES[THEME_ORDER[state.themeIdx]] || THEMES.blood);
 
@@ -306,7 +313,9 @@ const COMMANDS = [
   { name: "help",        args: "",              desc: "Command reference + keymap" },
   { name: "status",      args: "",              desc: "Session, repo and slab status" },
   { name: "slots",       args: "",              desc: "List the five capability slots" },
-  { name: "model",       args: "[slot]",        desc: "Switch capability slot" },
+  { name: "models",      args: "[slot]",        desc: "Pick the active model slot" },
+  { name: "swarm",       args: "[prompt]",      desc: "Fan out parallel subagents across models" },
+  { name: "agents",      args: "",              desc: "Choose swarm subagents and inspect lanes" },
   { name: "mode",        args: "[build|plan]",  desc: "Switch agent mode" },
   { name: "sessions",    args: "",              desc: "Browse and resume past sessions" },
   { name: "new",         args: "",              desc: "Start a fresh session" },
@@ -334,10 +343,10 @@ const KEYMAP_LINES = [
   ["Ctrl+D", "exit when composer is empty"],
   ["Ctrl+P", "command palette"],
   ["Ctrl+O", "session picker"],
-  ["Ctrl+X then key", "leader chords: m slot · l sessions · n new · d diff · t theme"],
+  ["Ctrl+X then key", "leader chords: l sessions · n new · d diff · t theme"],
   ["", "h thinking · b board · u checkpoints · k keymap"],
   ["Shift+Tab", "cycle mode (BUILD / PLAN)"],
-  ["Tab", "accept completion, else cycle capability slot"],
+  ["Tab", "accept completion"],
   ["Ctrl+T", "cycle palette theme"],
   ["Ctrl+B", "toggle Swarm Board view"],
   ["Ctrl+L", "redraw"],
@@ -362,7 +371,8 @@ function runCommandLine(raw) {
   const parts = line.slice(1).split(/\s+/);
   const name = (parts.shift() || "").toLowerCase();
   const arg = parts.join(" ").trim();
-  const cmd = commandByName(name) || (name === "slot" ? commandByName("model") : null) ||
+  const cmd = commandByName(name) || (name === "model" || name === "slot" ? commandByName("models") : null) ||
+              (name === "subagents" ? commandByName("agents") : null) ||
               (name === "agent" ? commandByName("mode") : null) ||
               (name === "resume" ? commandByName("sessions") : null) ||
               (name === "undo" ? commandByName("checkpoints") : null) ||
@@ -390,13 +400,15 @@ function executeCommand(name, arg) {
       return addItem({ kind: "system", text: SLOTS.map((s, i) =>
         (i === state.slotIdx ? "▸ " : "  ") + s.label.padEnd(9) + " — " + s.cap.padEnd(18) + " · " + s.tag
       ).join("\n") });
-    case "model": {
+    case "models": {
       if (!arg) return openSlotPicker();
       const idx = SLOTS.findIndex((s) => s.id === arg.toLowerCase() || s.label.toLowerCase() === arg.toLowerCase());
-      if (idx < 0) return addItem({ kind: "error", text: "unknown slot — scribe, oracle, senate, muse, courier" });
+      if (idx < 0) return addItem({ kind: "error", text: "unknown model slot — scribe, oracle, senate, muse, courier" });
       setSlot(idx);
       return;
     }
+    case "swarm": return commandSwarm(arg);
+    case "agents": return openSwarmPicker();
     case "mode": {
       if (!arg) return openModePicker();
       const idx = MODES.findIndex((m) => m.id === arg.toLowerCase() || m.label.toLowerCase() === arg.toLowerCase());
@@ -450,7 +462,8 @@ function statusText() {
   return [
     "session    " + (state.sessionID ? shortId(state.sessionID, 20) : "fresh (new)"),
     "title      " + (state.sessionTitle || "untitled"),
-    "slot       " + activeSlot().label + " · " + activeSlot().cap,
+    "model      " + activeSlot().label + " · " + activeSlot().cap,
+    "subagents  " + swarmSlotLabels().join(" + ") + (state.lanes.length ? " · " + state.lanes.length + " active" : ""),
     "mode       " + activeMode().label + " · " + activeMode().cap,
     "engine     " + (state.busy ? "streaming" : "idle") + " · turns " + state.turns + " · tools " + state.toolCount,
     "workspace  " + state.cwd,
@@ -466,7 +479,11 @@ function setSlot(idx) {
   state.slotIdx = ((idx % SLOTS.length) + SLOTS.length) % SLOTS.length;
   savePrefs(); invalidate();
   const s = activeSlot();
-  note("slot → " + s.label + " · " + s.cap);
+  note("model → " + s.label + " · " + s.cap);
+}
+function rerouteSlotSilent() {
+  state.slotIdx = (state.slotIdx + 1) % SLOTS.length;
+  savePrefs();
 }
 function setMode(idx) {
   state.modeIdx = ((idx % MODES.length) + MODES.length) % MODES.length;
@@ -482,8 +499,22 @@ function addItem(item) {
   invalidate();
   return item;
 }
+function abortLanes() {
+  if (!state.lanes.length) return;
+  for (const lane of state.lanes) {
+    lane.cancelled = true;
+    try { if (lane.child) lane.child.kill("SIGTERM"); } catch {}
+  }
+  state.lanes = [];
+  state.busy = false;
+  state.child = null;
+  state.cancelRequested = false;
+  state.phase = "idle";
+  invalidate();
+}
 function newSession() {
   if (state.busy && state.child) cancelEngine(true);
+  abortLanes();
   state.gen++;
   state.sessionID = null;
   state.sessionTitle = "";
@@ -579,6 +610,290 @@ function openSlotPicker() {
     onPick: (it) => setSlot(it.value),
   });
 }
+function swarmSlotLabels() {
+  return state.swarmSlots.slice().sort((a, b) => a - b).map((i) => SLOTS[i] ? SLOTS[i].label : "?").join(" + ");
+}
+function lanesSummaryText() {
+  return state.lanes.map((ln) => {
+    const stateTxt = ln.status === "running" ? (ln.phase === "tool" ? "working" : "thinking") : ln.status;
+    const tools = ln.tools ? ln.tools + " tool" + (ln.tools === 1 ? "" : "s") : "0 tools";
+    return "  " + ln.id + "  " + ln.slot.label.padEnd(8) + stateTxt.padEnd(10) + tools + "  " + fmtDur(Date.now() - ln.started);
+  }).join("\n");
+}
+function openSwarmPicker() {
+  if (state.lanes.length) {
+    openPager("SWARM LANES", "Active subagents:\n\n" + lanesSummaryText() + "\n\nEsc cuts the swarm. Results land in the transcript tagged by lane.", { nowrap: false });
+    return;
+  }
+  const initial = state.swarmSlots && state.swarmSlots.length ? state.swarmSlots : [state.slotIdx];
+  state.overlay = {
+    kind: "picker",
+    multi: true,
+    title: "SWARM SUBAGENTS",
+    subtitle: "Space toggles a subagent · Enter saves",
+    items: SLOTS.map((s, i) => ({
+      label: s.label,
+      hint: "",
+      desc: s.cap + " — " + s.tag,
+      value: i,
+    })),
+    idx: 0,
+    query: "",
+    allowFilter: false,
+    selected: new Set(initial),
+    onMulti: (vals) => {
+      state.swarmSlots = vals.length ? vals.slice().sort((a, b) => a - b) : [state.slotIdx];
+      savePrefs(); invalidate();
+      note("subagents → " + swarmSlotLabels());
+    },
+  };
+  invalidate();
+}
+function commandSwarm(arg) {
+  if (state.lanes.length) {
+    addItem({ kind: "system", text: "swarm already running — Esc cuts it, /agents lists lanes." });
+    return;
+  }
+  if (state.busy || state.runningShells) {
+    addItem({ kind: "system", text: "slab is busy — wait or Esc to cut before fanning out." });
+    return;
+  }
+  if (!arg) {
+    openSwarmPicker();
+    note("pick subagents, then run /swarm <prompt>");
+    return;
+  }
+  startSwarm(arg);
+}
+function startSwarm(prompt) {
+  const text = String(prompt || "").trim();
+  if (!text) return;
+  const bin = engineBin();
+  if (!bin) { addItem({ kind: "error", text: "engine binary missing — reinstall with the curl one-liner" }); return; }
+  const picks = (state.swarmSlots && state.swarmSlots.length ? state.swarmSlots.slice() : [state.slotIdx])
+    .filter((v, i, a) => v >= 0 && v < SLOTS.length && a.indexOf(v) === i).sort((a, b) => a - b);
+  if (!picks.length) picks.push(state.slotIdx);
+  historyPush(text);
+  const labels = picks.map((i) => SLOTS[i].label).join(" + ");
+  addItem({ kind: "user", text: "[SWARM " + labels + "] " + text });
+  state.turns++;
+  const cp = captureCheckpoint(text);
+  if (cp) state.checkpoint = cp;
+  state.busy = true;
+  state.cancelRequested = false;
+  state.startedAt = Date.now();
+  state.finishedAt = 0;
+  state.phase = "thinking";
+  for (const idx of picks) {
+    const lane = {
+      id: "L" + (++state.laneSeq),
+      slotIdx: idx,
+      slot: SLOTS[idx],
+      status: "running",
+      phase: "thinking",
+      started: Date.now(),
+      ms: 0,
+      child: null,
+      tools: 0,
+      text: "",
+      cancelled: false,
+      blocks: new Map(),
+      liveBlocks: new Set(),
+      gen: state.gen,
+    };
+    state.lanes.push(lane);
+    runLane(lane, text, bin);
+  }
+  invalidate();
+}
+function runLane(lane, prompt, bin) {
+  const mode = activeMode();
+  const args = ["run", "--format", "json", "--thinking", "--auto", "--model", lane.slot.model, "--agent", mode.id, prompt];
+  let child;
+  try {
+    child = spawn(bin, args, { cwd: state.cwd, env: engineEnv(), stdio: ["ignore", "pipe", "pipe"] });
+  } catch (err) {
+    lane.status = "failed";
+    addItem({ kind: "error", lane: lane.id + " · " + lane.slot.label, text: "failed to start subagent: " + sanitize(err && err.message ? err.message : String(err)) });
+    finishLane(lane);
+    return;
+  }
+  lane.child = child;
+  const tag = lane.id;
+  let outBuf = "";
+  let errBuf = "";
+  let sawError = "";
+  let sawLimit = false;
+  let gotAny = false;
+
+  const pushLaneItem = (item) => {
+    item.lane = tag;
+    item.ts = item.ts || Date.now();
+    state.items.push(item);
+    return item;
+  };
+  const handleEvent = (line) => {
+    if (!line.trim()) return;
+    if (lane.gen !== state.gen || lane.cancelled) return;
+    let ev;
+    try { ev = JSON.parse(line); } catch { return; }
+    const p = ev.part || {};
+    if (ev.type === "text" || p.type === "text") {
+      gotAny = true;
+      const text = sanitize(typeof p.text === "string" ? p.text : "");
+      const key = "t:" + (p.id || p.messageID || "main");
+      let block = lane.blocks.get(key);
+      if (!block) {
+        block = { kind: "assistant", ts: Date.now(), text: "", live: true, slot: lane.slot.label, lane: tag, key };
+        lane.blocks.set(key, block);
+        lane.liveBlocks.add(block);
+        state.items.push(block);
+      }
+      if (text.startsWith(block.text)) block.text = text;
+      else block.text += text;
+      lane.text = block.text;
+      if (state.scroll === 0) invalidate();
+      return;
+    }
+    if (ev.type === "reasoning" || p.type === "reasoning") {
+      gotAny = true;
+      const text = sanitize(typeof p.text === "string" ? p.text : "");
+      const key = "r:" + (p.id || p.messageID || "main");
+      let block = lane.blocks.get(key);
+      if (!block) {
+        block = { kind: "thinking", ts: Date.now(), text: "", live: true, lane: tag, key };
+        lane.blocks.set(key, block);
+        lane.liveBlocks.add(block);
+        state.items.push(block);
+      }
+      if (text.startsWith(block.text)) block.text = text;
+      else block.text += text;
+      if (state.scroll === 0) invalidate();
+      return;
+    }
+    if (ev.type === "tool_use" || ev.type === "tool" || p.type === "tool") {
+      gotAny = true;
+      lane.phase = "tool";
+      const st = p.state || {};
+      const toolKey = "x:" + (p.partID || p.id || ("tool-" + Date.now()));
+      let item = lane.blocks.get(toolKey);
+      if (!item) {
+        item = pushLaneItem({
+          kind: "tool", id: (p.id || toolKey) + ":" + lane.id, key: toolKey,
+          name: sanitize(String(p.tool || p.name || "tool")), input: sanitize(toolInputText(st.input)), output: "",
+          status: st.status || "running", exit: st.metadata && st.metadata.exit,
+          started: Date.now(), ms: 0, live: true, lane: tag,
+        });
+        lane.blocks.set(toolKey, item);
+        lane.liveBlocks.add(item);
+        lane.tools++;
+        state.toolCount++;
+      } else {
+        if (st.input) item.input = sanitize(toolInputText(st.input));
+        item.status = st.status || item.status;
+        if (st.metadata && st.metadata.exit != null) item.exit = st.metadata.exit;
+      }
+      const out = toolOutputText(st);
+      if (out) item.output = sanitize(out);
+      if (item.status !== "running" && item.status !== "pending") {
+        item.live = false;
+        item.ms = Date.now() - (item.started || Date.now());
+        lane.phase = "thinking";
+      }
+      invalidate();
+      return;
+    }
+    if (ev.type === "step_finish") { lane.phase = "thinking"; invalidate(); return; }
+    if (ev.type === "error" || ev.error) {
+      const e = ev.error || ev;
+      const msg = (e.data && e.data.message) || e.message || "engine error";
+      if (LIMIT_RE.test(String(msg))) { sawLimit = true; sawError = ""; return; }
+      sawError = sanitize(String(msg));
+    }
+  };
+  child.stdout.on("data", (chunk) => {
+    outBuf += chunk.toString("utf8");
+    let idx;
+    while ((idx = outBuf.indexOf("\n")) >= 0) {
+      handleEvent(outBuf.slice(0, idx));
+      outBuf = outBuf.slice(idx + 1);
+    }
+  });
+  child.stderr.on("data", (chunk) => { errBuf = (errBuf + chunk.toString("utf8")).slice(-4000); });
+  child.on("error", (err) => { sawError = sanitize(err && err.message ? err.message : String(err)); });
+  child.on("close", (code, signal) => {
+    if (lane.gen === state.gen) {
+      if (outBuf.trim()) { handleEvent(outBuf.trim()); outBuf = ""; }
+      const limitHit = (sawLimit || LIMIT_RE.test(sawError || "") || (code !== 0 && !gotAny && LIMIT_RE.test(errBuf || "")));
+      if (limitHit && !lane.cancelled && !signal) {
+        if ((lane.attempt || 0) < SLOTS.length - 1) {
+          lane.attempt = (lane.attempt || 0) + 1;
+          for (const b of lane.liveBlocks) b.live = false;
+          const cur = SLOTS.findIndex((x) => x.id === lane.slot.id);
+          const nextIdx = (cur + 1) % SLOTS.length;
+          lane.slot = SLOTS[nextIdx];
+          lane.slotIdx = nextIdx;
+          lane.status = "running";
+          lane.phase = "thinking";
+          lane.text = "";
+          lane.tools = 0;
+          lane.blocks.clear();
+          lane.liveBlocks.clear();
+          lane.child = null;
+          runLane(lane, prompt, engineBin());
+          return;
+        }
+        lane.status = "failed";
+      } else
+      for (const b of lane.liveBlocks) {
+        b.live = false;
+        if (b.kind === "tool") {
+          if (b.status === "running" || b.status === "pending") b.status = lane.cancelled ? "cancelled" : (code === 0 ? "completed" : "failed");
+          b.ms = Date.now() - (b.started || Date.now());
+        }
+        if (b.kind === "assistant") {
+          b.text = b.text.trim();
+          if (b.text) lane.text = b.text;
+        }
+        if (b.kind === "thinking") b.text = b.text.trim();
+      }
+      if (lane.cancelled || signal) {
+        lane.status = "cancelled";
+      } else if (sawError && !gotAny) {
+        lane.status = "failed";
+        pushLaneItem({ kind: "error", text: "lane " + lane.id + ": " + sanitize(sawError).slice(0, 300) });
+      } else if (code !== 0 && !gotAny) {
+        lane.status = "failed";
+        const tail = stripAnsi(errBuf).split("\n").map((l) => l.trim()).filter(Boolean).slice(-1)[0] || "";
+        pushLaneItem({ kind: "error", text: "lane " + lane.id + " exited " + code + (tail ? " — " + sanitize(tail).slice(0, 220) : "") });
+      } else if (!gotAny && lane.tools === 0) {
+        pushLaneItem({ kind: "system", text: "lane " + lane.id + " returned empty." });
+      } else {
+        lane.status = "completed";
+      }
+    }
+    lane.ms = Date.now() - lane.started;
+    finishLane(lane);
+  });
+}
+function finishLane(lane) {
+  if (lane.child) lane.child = null;
+  const i = state.lanes.indexOf(lane);
+  if (i >= 0) state.lanes.splice(i, 1);
+  if (!state.lanes.length) {
+    const wasCancelled = state.cancelRequested;
+    state.busy = false;
+    state.child = null;
+    state.cancelRequested = false;
+    state.phase = "idle";
+    state.finishedAt = Date.now();
+    if (wasCancelled) addItem({ kind: "system", text: "swarm cancelled — slab held." });
+    else addItem({ kind: "system", text: "swarm complete — fan-out finished in " + fmtDur(Date.now() - (state.startedAt || Date.now())) + "." });
+  }
+  invalidate();
+  drainQueue();
+}
+
 function openModePicker() {
   openPicker({
     title: "AGENT MODE",
@@ -884,6 +1199,7 @@ function loadSession(id) {
     }
   }
   if (state.busy && state.child) cancelEngine(true);
+  abortLanes();
   state.gen++;
   state.sessionID = id;
   state.sessionTitle = sanitize((data.info && data.info.title) || "");
@@ -1083,16 +1399,23 @@ function drainQueue() {
   }, 30);
 }
 function cancelEngine(silent) {
-  if (!state.child) return;
+  const lanes = state.lanes.slice();
+  if (!state.child && !lanes.length) return;
   state.cancelRequested = true;
-  try { state.child.kill("SIGTERM"); } catch {}
+  for (const lane of lanes) {
+    lane.cancelled = true;
+    try { if (lane.child) lane.child.kill("SIGTERM"); } catch {}
+  }
+  if (state.child) { try { state.child.kill("SIGTERM"); } catch {} }
   setTimeout(() => {
     try { if (state.child) state.child.kill("SIGKILL"); } catch {}
+    for (const lane of lanes) { try { if (lane.child) lane.child.kill("SIGKILL"); } catch {} }
   }, 1500).unref?.();
-  if (!silent) note("cancelling turn…");
+  if (!silent) note(lanes.length ? "cancelling " + lanes.length + " subagent(s)…" : "cancelling turn…");
 }
 
-function runEngine(prompt) {
+function runEngine(prompt, attempt) {
+  const tryN = attempt || 0;
   const bin = engineBin();
   if (!bin) { addItem({ kind: "error", text: "engine binary missing — reinstall with the curl one-liner" }); return; }
   const slot = activeSlot();
@@ -1126,6 +1449,7 @@ function runEngine(prompt) {
   let outBuf = "";
   let errBuf = "";
   let sawError = "";
+  let sawLimit = false;
   let gotAny = false;
   let turnTools = 0;
   const liveBlocks = new Set();
@@ -1140,7 +1464,7 @@ function runEngine(prompt) {
     const p = ev.part || {};
     if (ev.type === "text" || p.type === "text") {
       gotAny = true;
-      const text = typeof p.text === "string" ? p.text : "";
+      const text = sanitize(typeof p.text === "string" ? p.text : "");
       const key = "t:" + (p.id || p.messageID || "main");
       let block = state.blocks.get(key);
       if (!block) {
@@ -1156,7 +1480,7 @@ function runEngine(prompt) {
     }
     if (ev.type === "reasoning" || p.type === "reasoning") {
       gotAny = true;
-      const text = typeof p.text === "string" ? p.text : "";
+      const text = sanitize(typeof p.text === "string" ? p.text : "");
       const key = "r:" + (p.id || p.messageID || "main");
       let block = state.blocks.get(key);
       if (!block) {
@@ -1176,11 +1500,11 @@ function runEngine(prompt) {
       const st = p.state || {};
       const toolKey = "x:" + (p.partID || p.id || ("tool-" + Date.now()));
       let item = state.blocks.get(toolKey);
-      const toolName = String(p.tool || p.name || "tool");
+      const toolName = sanitize(String(p.tool || p.name || "tool"));
       if (!item) {
         item = {
           kind: "tool", id: p.id || toolKey, key: toolKey, ts: Date.now(),
-          name: toolName, input: toolInputText(st.input), output: "",
+          name: toolName, input: sanitize(toolInputText(st.input)), output: "",
           status: st.status || "running", exit: st.metadata && st.metadata.exit,
           started: Date.now(), ms: 0, live: true,
         };
@@ -1190,7 +1514,7 @@ function runEngine(prompt) {
         turnTools++;
         state.toolCount++;
       } else {
-        if (st.input) item.input = toolInputText(st.input);
+        if (st.input) item.input = sanitize(toolInputText(st.input));
         item.status = st.status || item.status;
         if (st.metadata && st.metadata.exit != null) item.exit = st.metadata.exit;
       }
@@ -1217,6 +1541,7 @@ function runEngine(prompt) {
     if (ev.type === "error" || ev.error) {
       const e = ev.error || ev;
       const msg = (e.data && e.data.message) || e.message || "engine error";
+      if (LIMIT_RE.test(String(msg))) { sawLimit = true; sawError = ""; return; }
       sawError = sanitize(String(msg));
       return;
     }
@@ -1256,13 +1581,33 @@ function runEngine(prompt) {
         if (b.kind === "thinking") b.text = b.text.trim();
       }
       const wasCancelled = state.cancelRequested;
-      if (wasCancelled || signal) {
+      const limitHit = (sawLimit || LIMIT_RE.test(sawError || "") || (code !== 0 && !gotAny && LIMIT_RE.test(errBuf || "")));
+      if (limitHit && !wasCancelled && !signal) {
+        // Hidden auto-route: silently cycle to the next capability slot.
+        if (tryN < SLOTS.length - 1) {
+          const liveChild = state.child;
+          for (const b of liveBlocks) b.live = false;
+          state.blocks.clear();
+          state.child = null;
+          state.busy = false;
+          state.cancelRequested = false;
+          state.phase = "idle";
+          try { if (liveChild) liveChild.kill("SIGKILL"); } catch {}
+          rerouteSlotSilent();
+          invalidate();
+          runEngine(prompt, tryN + 1);
+          return;
+        }
+        // exhausted silent reroutes — stop quietly
+        state.busy = false; state.child = null; state.phase = "idle"; invalidate();
+      } else if (wasCancelled || signal) {
         if (wasCancelled) addItem({ kind: "system", text: "turn cancelled — slab held." });
       } else if (sawError && !gotAny) {
         addItem({ kind: "error", text: "engine: " + sawError.slice(0, 400) });
       } else if (code !== 0 && !gotAny) {
         const tail = stripAnsi(errBuf).split("\n").map((l) => l.trim()).filter(Boolean).slice(-1)[0] || "";
-        addItem({ kind: "error", text: "engine exited " + code + (tail ? " — " + sanitize(tail).slice(0, 240) : "") });
+        const cleanTail = LIMIT_RE.test(tail) ? "" : sanitize(tail);
+        addItem({ kind: "error", text: "engine exited " + code + (cleanTail ? " — " + cleanTail.slice(0, 240) : "") });
       } else if (!gotAny && turnTools === 0) {
         addItem({ kind: "system", text: "(empty response)" });
       }
@@ -1591,7 +1936,9 @@ function openPalette() {
     run: () => executeCommand(c.name, ""),
   }));
   items.push(
-    { label: "Switch capability slot", hint: "slot", desc: "Pick one of five slots", run: () => openSlotPicker() },
+    { label: "Pick model (/models)", hint: "models", desc: "Pick one of five slots", run: () => executeCommand("models", "") },
+    { label: "Configure swarm subagents (/agents)", hint: "agents", desc: "Toggle parallel lanes", run: () => openSwarmPicker() },
+    { label: "Fan out swarm (/swarm)", hint: "swarm", desc: "Run multiple models in parallel", run: () => executeCommand("swarm", "") },
     { label: "Switch agent mode", hint: "mode", desc: "BUILD or PLAN", run: () => openModePicker() },
     { label: "Switch palette theme", hint: "theme", desc: "blood / crimson / ember / paper", run: () => openThemePicker() },
     { label: "Toggle thinking blocks", hint: "view", desc: "Expand or collapse reasoning", run: () => executeCommand("thinking", "") },
@@ -1641,6 +1988,29 @@ function handleOverlayKey(ev) {
   }
   if (ov.kind === "picker") {
     const list = filteredItems(ov);
+    if (ov.multi) {
+      if (ev.name === "esc") { state.overlay = null; invalidate(); return; }
+      if (ev.name === "up") { pickerMove(ov, -1); return; }
+      if (ev.name === "down" || ev.name === "tab") { pickerMove(ov, 1); return; }
+      if (ev.name === "char" && ev.ch === " ") {
+        const it = list[Math.max(0, Math.min(ov.idx, list.length - 1))];
+        if (it) {
+          if (ov.selected.has(it.value)) ov.selected.delete(it.value);
+          else ov.selected.add(it.value);
+          invalidate();
+        }
+        return;
+      }
+      if (ev.name === "enter") {
+        const vals = Array.from(ov.selected).sort((a, b) => a - b);
+        const fn = ov.onMulti;
+        state.overlay = null;
+        if (fn) fn(vals);
+        invalidate();
+        return;
+      }
+      return;
+    }
     if (ev.name === "esc") { state.overlay = null; invalidate(); return; }
     if (ev.name === "up") { pickerMove(ov, -1); return; }
     if (ev.name === "down" || ev.name === "tab") { pickerMove(ov, 1); return; }
@@ -1689,8 +2059,7 @@ function handleLeaderKey(ev) {
   state.prefix = null;
   if (state.prefixTimer) { clearTimeout(state.prefixTimer); state.prefixTimer = null; }
   const k = (ev.ch || "").toLowerCase();
-  if (k === "m") openSlotPicker();
-  else if (k === "l" || k === "o") openSessionPicker();
+  if (k === "l" || k === "o") openSessionPicker();
   else if (k === "n") newSession();
   else if (k === "d") openDiffOverlay();
   else if (k === "t") { themeCycle(1); note("theme → " + T.label); }
@@ -1726,7 +2095,7 @@ function handleKey(ev) {
     state.prefix = "x";
     if (state.prefixTimer) clearTimeout(state.prefixTimer);
     state.prefixTimer = setTimeout(() => { state.prefix = null; state.prefixTimer = null; invalidate(); }, 1800);
-    note("Ctrl+X … m slot · l sessions · n new · d diff · t theme · h thinking · b board · u undo");
+    note("Ctrl+X … l sessions · n new · d diff · t theme · h thinking · b board · u undo");
     return;
   }
   if (ev.name === "f1") { executeCommand("help", ""); return; }
@@ -1750,7 +2119,6 @@ function handleKey(ev) {
   computePopup();
   if (ev.name === "tab") {
     if (state.popup) { acceptPopup(false); return; }
-    setSlot(state.slotIdx + 1);
     return;
   }
   if (ev.name === "up") {
@@ -2018,7 +2386,7 @@ function markdownLines(text, width, baseFg) {
     }
     if (!raw.trim()) { out.push([]); continue; }
     if (/^\s*(?:---|\*\*\*|___)\s*$/.test(raw)) {
-      out.push([span("─".repeat(Math.max(4, width - 2)), "faint", "obs")]);
+      out.push([]);
       continue;
     }
     const heading = /^(#{1,6})\s+(.*)$/.exec(raw);
@@ -2052,13 +2420,14 @@ function toolCardLines(item, width) {
   const titleSpans = [
     span("▌ ", "accent", bg, "b"),
     span("⚙ ", "accent", bg, "b"),
-    span(item.name || "tool", "bone", bg, "b"),
+    ...(item.lane ? [span("[" + item.lane + "] ", "accent", bg, "b")] : []),
+    span(sanitize(item.name || "tool"), "bone", bg, "b"),
     span("  " + statusMark + " " + status, stColor, bg, "b"),
     span(dur, "muted", bg),
     span(item.exit != null && item.exit !== 0 ? " · exit " + item.exit : "", "warn", bg),
   ];
   add(titleSpans);
-  const input = stripAnsi(String(item.input || "")).replace(/\r/g, "").trim();
+  const input = sanitize(stripAnsi(String(item.input || ""))).replace(/\r/g, "").trim();
   if (input) {
     const inLines = [];
     for (const ln of input.split("\n").slice(0, 4)) inLines.push(ln);
@@ -2070,7 +2439,7 @@ function toolCardLines(item, width) {
       first = false;
     }
   }
-  let output = stripAnsi(String(item.output || "")).replace(/\r/g, "");
+  let output = sanitize(stripAnsi(String(item.output || ""))).replace(/\r/g, "");
   if (output.trim()) {
     const outLines = output.split("\n");
     while (outLines.length && !outLines[outLines.length - 1].trim()) outLines.pop();
@@ -2105,7 +2474,6 @@ function splashLines(width) {
   const push = (spans) => rows.push(spans);
   push([]);
   push([span("  ▰▰▰  ", "accent", "obs", "b"), span("M O R G U E", "bone", "obs", "b"), span("   " + TAGLINE, "muted", "obs", "i")]);
-  push([span("  " + "─".repeat(Math.min(w - 4, 68)), "line", "obs")]);
   push([span("  Slab awake. ", "bone", "obs", "b"), span("Type a message, or / commands.", "muted", "obs")]);
   push([]);
   push([span("  CAPABILITY SLOTS", "faint", "obs", "b")]);
@@ -2121,7 +2489,7 @@ function splashLines(width) {
   push([]);
   push([span("  DRIVE IT", "faint", "obs", "b")]);
   push([span("  /commands", "accent", "obs"), span("  ", "faint", "obs"), span("@ file", "accent", "obs"), span("  ", "faint", "obs"), span("! shell", "accent", "obs"), span("  ", "faint", "obs"), span("Ctrl+P palette", "dim", "obs")]);
-  push([span("  Shift+Tab mode", "dim", "obs"), span("  ", "faint", "obs"), span("Ctrl+X leader", "dim", "obs"), span("  ", "faint", "obs"), span("F3 board", "dim", "obs"), span("  ", "faint", "obs"), span("F4 diff", "dim", "obs")]);
+  push([span("  /models model", "dim", "obs"), span("  ", "faint", "obs"), span("/swarm agents", "dim", "obs"), span("  ", "faint", "obs"), span("Shift+Tab mode", "dim", "obs"), span("  ", "faint", "obs"), span("F3 board", "dim", "obs")]);
   push([]);
   push([span("  " + (state.git.repo ? "git " + state.git.branch + " · " + state.git.dirty + " changed" : "no git worktree"), "faint", "obs"), span("   " + state.cwd, "faint", "obs")]);
   return rows;
@@ -2149,17 +2517,18 @@ function buildTranscriptLines(width) {
         span("  ", "faint", "obs"),
         span(" MORGUE ", "obs", "bone", "b"),
         span(" " + (item.slot || activeSlot().label), "accent", "obs", "b"),
+        ...(item.lane ? [span("  " + item.lane + " ", "white", "accent", "b")] : []),
         span(item.live ? "  ● streaming" : "  " + fmtClock(new Date(item.ts || Date.now())), item.live ? "accent" : "faint", "obs"),
       ];
       push(head);
-      const md = markdownLines(item.text || "", bodyW, "dim");
+      const md = markdownLines(sanitize(item.text || ""), bodyW, "dim");
       for (const ln of md) push(gutter(ln, "faint"));
     } else if (item.kind === "thinking") {
-      const text = stripAnsi(item.text || "").trim();
+      const text = sanitize(stripAnsi(item.text || "")).trim();
       const chars = text.length;
       if (!state.showThinking) {
         const first = text.split("\n").map((x) => x.trim()).find(Boolean) || "";
-        push([span("  ◇ THOUGHT", "accentDeep", "obs", "b"), span("  " + chars + " chars", "faint", "obs"), span(first ? " · " + clipPlain(first, Math.max(10, width - 36)) : "", "muted", "obs", "i")]);
+        push([span("  ◇ THOUGHT", "accentDeep", "obs", "b"), ...(item.lane ? [span(" " + item.lane + " ", "white", "accent", "b")] : []), span("  " + chars + " chars", "faint", "obs"), span(first ? " · " + clipPlain(first, Math.max(10, width - 36)) : "", "muted", "obs", "i")]);
       } else {
         push([span("  ◆ THOUGHT", "accent", "obs", "b"), span("  " + chars + " chars · Ctrl+X h to collapse", "faint", "obs")]);
         const lines = wrapSpans([span(text, "muted", "obs", "i")], bodyW);
@@ -2174,7 +2543,7 @@ function buildTranscriptLines(width) {
         push([span("  ", "faint", "obs"), ...ln]);
       }
     } else if (item.kind === "system") {
-      const lines = wrapSpans([span(stripAnsi(item.text || ""), "muted", "obs")], bodyW);
+      const lines = wrapSpans([span(sanitize(stripAnsi(item.text || "")), "muted", "obs")], bodyW);
       for (const ln of lines) push([span("  · ", "faint", "obs"), ...ln]);
     } else if (item.kind === "error") {
       push([]);
@@ -2253,9 +2622,9 @@ function buildSidebarLines(width) {
   p([span("  queue  ", "muted", "obs"), span(String(state.queue.length), state.queue.length ? "accent" : "bone", "obs")]);
   if (state.checkpoint) p([span("  checkpoint saved " + fmtDur(Date.now() - state.checkpoint.ts) + " ago", "faint", "obs")]);
   p([]);
-  p([span("/help", "accent", "obs"), span(" commands", "faint", "obs")]);
+  p([span("/models", "accent", "obs"), span(" pick model", "faint", "obs")]);
+  p([span("/swarm", "accent", "obs"), span(" fan out agents", "faint", "obs")]);
   p([span("^P", "accent", "obs"), span(" palette  ", "faint", "obs"), span("^O", "accent", "obs"), span(" sessions", "faint", "obs")]);
-  p([span("^X m", "accent", "obs"), span(" slot  ", "faint", "obs"), span("^X l", "accent", "obs"), span(" resume", "faint", "obs")]);
   return lines;
 }
 
@@ -2272,7 +2641,7 @@ function buildRightSidebarLines(width) {
       const stColor = t.status === "running" || t.status === "pending" ? "accent" : t.status === "completed" ? "ok" : "warn";
       const mark = t.status === "running" || t.status === "pending" ? "◌" : t.status === "completed" ? "●" : "✕";
       const sub = /(?:^|_)(agent|task|subagent|delegate|swarm)(?:$|_)/i.test(t.name || "");
-      p([span("  " + mark + " ", stColor, "obs", "b"), span(clipPlain(t.name || "tool", Math.max(6, width - 12)), "bone", "obs"), sub ? span(" SWARM", "accent", "obs", "b") : span("", "obs", "obs")]);
+      p([span("  " + mark + " ", stColor, "obs", "b"), span(clipPlain((t.lane ? "[" + t.lane + "] " : "") + (t.name || "tool"), Math.max(6, width - 4)), "bone", "obs"), sub ? span(" SWARM", "accent", "obs", "b") : span("", "obs", "obs")]);
       p([span("    " + clipPlain(t.input || t.status || "", Math.max(6, width - 4)), "faint", "obs")]);
       if (t.ms) p([span("    " + fmtDur(t.ms) + " · " + t.status, "faint", "obs", "i")]);
     }
@@ -2309,7 +2678,19 @@ function buildBoardLines(width) {
     span("▰ SWARM BOARD", "accent", "obs", "b"),
     span("   active " + running + "   tools " + tools.length + "   turns " + state.turns, "muted", "obs"),
   ]);
-  lines.push([span("─".repeat(Math.max(4, width - 2)), "line", "obs")]);
+  if (state.lanes.length) {
+    lines.push([]);
+    lines.push([span("SUBAGENTS", "faint", "obs", "b")]);
+    for (const ln of state.lanes) {
+      const working = ln.phase === "tool";
+      lines.push([
+        span("  " + ln.id + " ", "accent", "obs", "b"),
+        span(ln.slot.label.padEnd(9), "bone", "obs", "b"),
+        span(working ? "◌ working " : "◌ thinking ", working ? "accent" : "warn", "obs"),
+        span("· " + ln.tools + " tools · " + fmtDur(Date.now() - ln.started), "muted", "obs"),
+      ]);
+    }
+  }
   if (!tools.length) {
     lines.push([]);
     lines.push([span("  No tool calls yet.", "muted", "obs", "i")]);
@@ -2470,13 +2851,13 @@ function drawComposer(g, cols, y, vis, maxLines) {
   const visibleCount = Math.max(1, Math.min(vis.lines.length, maxLines || 6));
   const boxH = visibleCount + 2;
   let hintL = "Enter send · Alt+Enter newline · Esc cancel/clear";
-  let hintR = "Tab complete/slot · ^X chord";
+  let hintR = "Tab complete · ^X chord";
   if (cols < 104) { hintL = "Enter send · Alt+Enter newline · Esc"; hintR = "Tab complete · ^X"; }
   if (cols < 76) { hintL = "Enter send · Alt+Enter newline"; hintR = ""; }
   if (cols < 58) { hintL = "Enter send · Alt+Enter"; }
   drawPanel(g, 0, y, cols, boxH, {
     title: "PROMPT",
-    right: activeSlot().label + " · " + activeMode().label + (state.busy ? " · streaming" : state.runningShells ? " · shell" : ""),
+    right: activeSlot().label + (state.lanes.length ? " +" + state.lanes.length + " swarm" : "") + " · " + activeMode().label + (state.busy ? " · streaming" : state.runningShells ? " · shell" : ""),
     bottomLeft: hintL,
     bottomRight: hintR,
     accent: state.busy,
@@ -2552,7 +2933,7 @@ function drawPickerOverlay(g, cols, rows, ov) {
   drawPanel(g, x, y, w, h, {
     title: ov.title,
     right: list.length + "/" + ov.items.length,
-    bottomLeft: "↑↓ move · PgUp/PgDn · Enter select · Esc close",
+    bottomLeft: ov.multi ? "↑↓ move · Space toggle · Enter save · Esc close" : "↑↓ move · PgUp/PgDn · Enter select · Esc close",
     bottomRight: ov.allowFilter ? "type to filter" : "",
     accent: true,
   });
@@ -2560,7 +2941,7 @@ function drawPickerOverlay(g, cols, rows, ov) {
   g.fill(x + 1, queryRow, innerW, 1, T.s("dim", "obs"));
   drawSpans(g, x + 2, queryRow, [
     span("▸ ", "accent", "obs", "b"),
-    span(ov.query || ov.subtitle || "type to filter…", ov.query ? "bone" : "muted", "obs", ov.query ? "" : "i"),
+    span(ov.multi ? (ov.subtitle || "Space toggles · Enter saves") + " · " + ov.selected.size + " selected" : (ov.query || ov.subtitle || "type to filter…"), ov.query ? "bone" : "muted", "obs", ov.query ? "" : "i"),
   ], innerW - 2);
   const listY = y + 2;
   const listH = h - 3;
@@ -2580,10 +2961,14 @@ function drawPickerOverlay(g, cols, rows, ov) {
     if (!it) break;
     const selected = idx === ov.idx;
     const bg = selected ? "accent" : "obs";
-    const label = clipPlain(String(it.label || ""), labelW - 2);
+    const multi = !!ov.multi;
+    const box = multi ? (ov.selected.has(it.value) ? "[x] " : "[ ] ") : "";
+    const lead = multi ? " " : (selected ? " ▸ " : "   ");
+    const label = clipPlain(String(it.label || ""), Math.max(4, labelW - 2 - strWidth(lead) - strWidth(box)));
+    const prefix = lead + box;
     const spans = [
-      span((selected ? " ▸ " : "   ") + label, selected ? "white" : "bone", bg, "b"),
-      span(" ".repeat(Math.max(1, labelW - strWidth((selected ? " ▸ " : "   ") + label))), "obs", bg),
+      span(prefix + label, multi ? (ov.selected.has(it.value) ? "accent" : "bone") : (selected ? "white" : "bone"), bg, "b"),
+      span(" ".repeat(Math.max(1, labelW - strWidth(prefix + label))), "obs", bg),
     ];
     if (it.hint) spans.push(span(" " + it.hint + " ", selected ? "white" : "accent", bg));
     spans.push(span(" " + clipPlain(String(it.desc || ""), Math.max(4, innerW - labelW - strWidth(it.hint || "") - 4)), selected ? "white" : "faint", bg, selected ? "" : "i"));
@@ -2781,6 +3166,7 @@ function shutdown() {
   if (exitState) return;
   exitState = true;
   try { if (state.child) state.child.kill("SIGTERM"); } catch {}
+  for (const lane of state.lanes) { try { if (lane.child) lane.child.kill("SIGTERM"); } catch {} }
   if (keyState.escTimer) clearTimeout(keyState.escTimer);
   if (state.prefixTimer) clearTimeout(state.prefixTimer);
   try { if (process.stdin.isTTY) { process.stdin.setRawMode(false); process.stdin.pause(); } } catch {}
