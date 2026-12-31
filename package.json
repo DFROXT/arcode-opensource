@@ -23,6 +23,7 @@
     "backend:export": "node scripts/arcode-backend.mjs export",
     "test:linux-themes": "node scripts/test-linux-themes.mjs",
     "test:freebuff-auth": "node scripts/test-freebuff-auth.mjs",
+    "test:freebuff-guard": "node scripts/test-freebuff-guard.mjs",
     "test:qoder-auth": "node scripts/test-qoder-auth.mjs"
   },
   "engines": {

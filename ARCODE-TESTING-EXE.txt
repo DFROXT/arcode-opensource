@@ -1,0 +1,25 @@
+ARCODE TESTING — QUICKSTART
+===========================
+
+Double-click "Arcode Testing.exe" (in this folder) to launch the testing build.
+
+It uses its own profile at %LOCALAPPDATA%\ArcodeTesting, so it will not touch
+your normal Arcode sessions, themes or queue. To reset testing data, delete
+that folder while the testing app is closed.
+
+Inside the app:
+  Ctrl+K   Command Center (search actions, tabs, themes, prompts, addon commands)
+  Alt+F    Fuel Gauge HUD
+  Alt+Q    Prompt Queue
+  Alt+A    Addon Loader (Hello World + Composer Snippets enabled by default)
+  Ctrl+Shift+I   Developer Tools (allowed only in this testing build)
+
+Add more features:
+  Copy src\desktop\out\renderer\arcode-testing-addons\_template.js to a new
+  file, give it a unique id, add an entry to addons.json with the same id,
+  mirror both files into app\desktop-pkg\out\renderer\arcode-testing-addons\,
+  then press "Reload addons" in the Addon Loader (or "Reload Addons" in Ctrl+K).
+
+Full docs: docs\ARCODE-TESTING-ADDON.md
+Self-check: node scripts\arcode-testing-tool.mjs --exe
+Rebuild exe: powershell -ExecutionPolicy Bypass -File scripts\build-testing-exe.ps1

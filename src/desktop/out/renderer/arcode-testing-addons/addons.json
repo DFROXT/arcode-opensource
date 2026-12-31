@@ -1,0 +1,79 @@
+{
+  "name": "Arcode Testing Addons",
+  "version": "1.0.0",
+  "description": "Manifest for the experimental Arcode testing addon loader (arcode-testing-features.js).",
+  "addons": [
+    {
+      "id": "hello-world",
+      "name": "Hello World",
+      "description": "Sample addon: renders a counter surface in the Addon Loader and registers a Command Center command.",
+      "entry": "hello-world.js",
+      "version": "1.0.0",
+      "author": "exchange",
+      "enabledByDefault": true
+    },
+    {
+      "id": "snippets",
+      "name": "Composer Snippets",
+      "description": "Save reusable prompt snippets from the composer; insert them from the Addon Loader surface or the Command Center.",
+      "entry": "composer-snippets.js",
+      "version": "1.0.0",
+      "author": "exchange",
+      "enabledByDefault": true
+    },
+    {
+      "id": "auto-continue",
+      "name": "Auto-Continue",
+      "description": "When armed, auto-sends a follow-up prompt (default 'continue') each time the agent goes idle, up to a loop cap. Stops on foreign drafts, send failures or the cap.",
+      "entry": "auto-continue.js",
+      "version": "1.0.0",
+      "author": "exchange",
+      "enabledByDefault": true
+    },
+    {
+      "id": "prompt-library",
+      "name": "Prompt Library",
+      "description": "Named prompt templates with tags, search, {{date}} {{time}} {{iso}} {{project}} variables, JSON export/import and a Command Center entry per prompt.",
+      "entry": "prompt-library.js",
+      "version": "1.0.0",
+      "author": "exchange",
+      "enabledByDefault": true
+    },
+    {
+      "id": "usage-ledger",
+      "name": "Usage Ledger",
+      "description": "Samples the Fuel snapshot into a localStorage ring buffer, draws a sparkline and copies a CSV of the recorded samples.",
+      "entry": "usage-ledger.js",
+      "version": "1.0.0",
+      "author": "exchange",
+      "enabledByDefault": true
+    },
+    {
+      "id": "session-exporter",
+      "name": "Session Exporter",
+      "description": "Exports the visible chat turns as Markdown, JSON or single-file HTML; copy to clipboard or download.",
+      "entry": "session-exporter.js",
+      "version": "1.0.0",
+      "author": "exchange",
+      "enabledByDefault": true
+    },
+    {
+      "id": "dom-xray",
+      "name": "DOM X-Ray",
+      "description": "Picker mode: highlights the hovered element, shows its data-component/data-slot selector, copies the selector on click. Esc stops.",
+      "entry": "dom-xray.js",
+      "version": "1.0.0",
+      "author": "exchange",
+      "enabledByDefault": true
+    },
+    {
+      "id": "selftest",
+      "name": "Self-Test",
+      "description": "One-click smoke checks for the testing addon stack (API, composer, toolbar, panels, manifest, addon load state, fuel snapshot, storage, bridge, clipboard, theme).",
+      "entry": "selftest.js",
+      "version": "1.0.0",
+      "author": "exchange",
+      "enabledByDefault": true
+    }
+  ]
+}

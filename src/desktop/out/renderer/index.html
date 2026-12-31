@@ -25,7 +25,13 @@
   // The Clear kit runs in a transparent window; an opaque boot background
   // would hide the desktop behind it until the theme stylesheet catches up.
   document.documentElement.style.backgroundColor =
-    themeId === "arcode-clear" ? "transparent" : isDark ? "#080808" : "#fafafa"
+    themeId === "arcode-clear"
+      ? "transparent"
+      : themeId === "arcode-glassmorphism"
+        ? "#05070d"
+        : isDark
+          ? "#080808"
+          : "#fafafa"
 
   // Update theme-color meta tag to match app color scheme
   var metas = document.querySelectorAll("meta[name='theme-color']")
@@ -52,6 +58,7 @@
     <script type="module" crossorigin src="./assets/main-CfpkwrXc.js"></script>
     <link rel="modulepreload" crossorigin href="./assets/rolldown-runtime-hePW80VL.js">
     <link rel="stylesheet" crossorigin href="./assets/main-DDjVURoH.css">
+    <link rel="stylesheet" crossorigin href="./glassmorphism.css">
   </head>
   <body class="antialiased overscroll-none text-12-regular overflow-hidden">
     <noscript>You need to enable JavaScript to run this app.</noscript>
@@ -62,5 +69,9 @@
     </nav>
     <script src="./infinite-toolbar.js"></script>
     <script src="./linux-themes.js"></script>
+    <!-- ARCODE TESTING ADDON (experimental; remove these lines to unload) -->
+    <link rel="stylesheet" crossorigin href="./arcode-testing-features.css">
+    <script src="./arcode-testing-features.js"></script>
+    <!-- /ARCODE TESTING ADDON -->
   </body>
 </html>

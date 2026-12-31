@@ -1,0 +1,786 @@
+/* =====================================================================
+   Arcode — Glassmorphism theme
+   Scope: html[data-arcode-theme="glassmorphism"]
+   Layer order: tokens -> ambient backdrop -> chrome & components ->
+   overlays -> motion / fallback rules.
+   ===================================================================== */
+
+html[data-arcode-theme="glassmorphism"] {
+  color-scheme: dark;
+
+  /* palette */
+  --gm-bg-primary: #05070d;
+  --gm-bg-secondary: #080d19;
+  --gm-bg-elevated: #0d1425;
+  --gm-glass-primary: rgba(20, 30, 55, 0.48);
+  --gm-glass-secondary: rgba(25, 35, 65, 0.32);
+  --gm-glass-elevated: rgba(40, 55, 90, 0.38);
+  --gm-glass-interactive: rgba(30, 44, 82, 0.46);
+  --gm-glass-interactive-hover: rgba(46, 66, 116, 0.54);
+  --gm-glass-active: rgba(72, 102, 176, 0.42);
+  --gm-glass-floating: rgba(13, 20, 37, 0.84);
+  --gm-border-default: rgba(160, 190, 255, 0.16);
+  --gm-border-hover: rgba(130, 170, 255, 0.38);
+  --gm-border-active: rgba(145, 165, 255, 0.65);
+  --gm-accent: #619bff;
+  --gm-accent-strong: #438bff;
+  --gm-accent-violet: #9274ff;
+  --gm-accent-cyan: #72d7ff;
+  --gm-text-primary: #f1f5ff;
+  --gm-text-secondary: #a4b0c5;
+  --gm-text-muted: #69758c;
+  --gm-success: #49d9a0;
+  --gm-warning: #f4c66a;
+  --gm-error: #ff6b7d;
+  --gm-blur-sm: 12px;
+  --gm-blur-md: 20px;
+  --gm-blur-lg: 28px;
+  --gm-radius-sm: 8px;
+  --gm-radius-md: 12px;
+  --gm-radius-lg: 16px;
+  --gm-radius-xl: 22px;
+  --gm-shadow-panel: 0 18px 48px rgba(0, 0, 0, 0.42), 0 0 0 1px rgba(160, 190, 255, 0.04);
+  --gm-shadow-floating: 0 24px 64px rgba(0, 0, 0, 0.55), 0 0 0 1px rgba(160, 190, 255, 0.05);
+  --gm-inner-highlight: inset 0 1px 0 rgba(255, 255, 255, 0.07);
+  --gm-glow-accent: 0 0 28px rgba(97, 155, 255, 0.24);
+  --gm-transition: 180ms cubic-bezier(0.2, 0.8, 0.2, 1);
+
+  /* kit fallbacks until the renderer writes inline --kit-* values */
+  --kit-bg-base: transparent;
+  --kit-bg-subtle: rgba(8, 13, 25, 0.72);
+  --kit-bg-layer-01: rgba(20, 30, 55, 0.48);
+  --kit-bg-layer-02: rgba(40, 55, 90, 0.38);
+  --kit-bg-layer-03: rgba(52, 72, 116, 0.46);
+  --kit-text-base: #f1f5ff;
+  --kit-text-muted: #a4b0c5;
+  --kit-text-faint: #69758c;
+  --kit-accent: #619bff;
+  --kit-on-accent: #05070d;
+  --kit-border-base: rgba(160, 190, 255, 0.16);
+  --kit-border-strong: rgba(130, 170, 255, 0.38);
+  --kit-success: #49d9a0;
+  --kit-warn: #f4c66a;
+  --kit-danger: #ff6b7d;
+}
+
+/* ---------------------------------------------------------------------
+   Base canvas + ambient lighting
+   --------------------------------------------------------------------- */
+
+html[data-arcode-theme="glassmorphism"],
+html[data-arcode-theme="glassmorphism"] body {
+  background-color: #05070d !important;
+  background-image: none !important;
+}
+
+html[data-arcode-theme="glassmorphism"] body {
+  color: var(--gm-text-primary);
+}
+
+html[data-arcode-theme="glassmorphism"] #root {
+  position: relative;
+  isolation: isolate;
+  background: transparent;
+}
+
+/* deep midnight gradient + large blurred blue ambient lights */
+html[data-arcode-theme="glassmorphism"] #root::before {
+  content: "";
+  position: fixed;
+  inset: 0;
+  z-index: -2;
+  pointer-events: none;
+  background:
+    radial-gradient(1100px 720px at 12% -8%, rgba(67, 139, 255, 0.30), transparent 62%),
+    radial-gradient(900px 640px at 106% 6%, rgba(97, 155, 255, 0.22), transparent 60%),
+    radial-gradient(760px 520px at 82% 104%, rgba(146, 116, 255, 0.20), transparent 64%),
+    radial-gradient(900px 600px at 18% 110%, rgba(114, 215, 255, 0.10), transparent 65%),
+    linear-gradient(168deg, #05070d 0%, #080d19 46%, #0b1226 72%, #05070d 100%);
+}
+
+/* restrained violet corner glow + slow drift */
+html[data-arcode-theme="glassmorphism"] #root::after {
+  content: "";
+  position: fixed;
+  inset: -22%;
+  z-index: -1;
+  pointer-events: none;
+  background:
+    radial-gradient(38% 30% at 26% 24%, rgba(67, 139, 255, 0.22), transparent 68%),
+    radial-gradient(32% 26% at 76% 70%, rgba(146, 116, 255, 0.20), transparent 66%),
+    radial-gradient(24% 22% at 68% 16%, rgba(114, 215, 255, 0.12), transparent 70%);
+  filter: blur(46px);
+  transform: translate3d(0, 0, 0) scale(1);
+  animation: gm-ambient-drift 34s ease-in-out infinite alternate;
+  will-change: transform;
+}
+
+@keyframes gm-ambient-drift {
+  0% { transform: translate3d(-1.5%, -1%, 0) scale(1); }
+  50% { transform: translate3d(1.2%, 1.6%, 0) scale(1.04); }
+  100% { transform: translate3d(2%, -0.8%, 0) scale(1.02); }
+}
+
+html[data-arcode-theme="glassmorphism"] ::selection {
+  background: rgba(97, 155, 255, 0.35);
+  color: #f1f5ff;
+}
+
+html[data-arcode-theme="glassmorphism"] :focus-visible {
+  outline: 2px solid rgba(114, 215, 255, 0.78);
+  outline-offset: 2px;
+}
+
+html[data-arcode-theme="glassmorphism"] * {
+  scrollbar-color: rgba(160, 190, 255, 0.28) transparent;
+}
+
+html[data-arcode-theme="glassmorphism"] ::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+}
+
+html[data-arcode-theme="glassmorphism"] ::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+html[data-arcode-theme="glassmorphism"] ::-webkit-scrollbar-thumb {
+  background: rgba(160, 190, 255, 0.18);
+  border: 2px solid transparent;
+  background-clip: padding-box;
+  border-radius: 999px;
+}
+
+html[data-arcode-theme="glassmorphism"] ::-webkit-scrollbar-thumb:hover {
+  background: rgba(160, 190, 255, 0.32);
+  border: 2px solid transparent;
+  background-clip: padding-box;
+}
+
+/* ---------------------------------------------------------------------
+   Reusable glass surface variants
+   --------------------------------------------------------------------- */
+
+html[data-arcode-theme="glassmorphism"] .gm-glass-primary,
+html[data-arcode-theme="glassmorphism"] .gm-glass {
+  background: var(--gm-glass-primary);
+  border: 1px solid var(--gm-border-default);
+  -webkit-backdrop-filter: blur(var(--gm-blur-md)) saturate(140%);
+  backdrop-filter: blur(var(--gm-blur-md)) saturate(140%);
+  box-shadow: var(--gm-shadow-panel), var(--gm-inner-highlight);
+}
+
+html[data-arcode-theme="glassmorphism"] .gm-glass-secondary {
+  background: var(--gm-glass-secondary);
+  border: 1px solid var(--gm-border-default);
+  -webkit-backdrop-filter: blur(var(--gm-blur-sm)) saturate(140%);
+  backdrop-filter: blur(var(--gm-blur-sm)) saturate(140%);
+  box-shadow: var(--gm-inner-highlight);
+}
+
+html[data-arcode-theme="glassmorphism"] .gm-glass-elevated {
+  background: var(--gm-glass-elevated);
+  border: 1px solid var(--gm-border-hover);
+  -webkit-backdrop-filter: blur(var(--gm-blur-md)) saturate(150%);
+  backdrop-filter: blur(var(--gm-blur-md)) saturate(150%);
+  box-shadow: var(--gm-shadow-panel), var(--gm-inner-highlight);
+}
+
+html[data-arcode-theme="glassmorphism"] .gm-glass-interactive {
+  background: var(--gm-glass-interactive);
+  border: 1px solid var(--gm-border-default);
+  -webkit-backdrop-filter: blur(var(--gm-blur-sm)) saturate(140%);
+  backdrop-filter: blur(var(--gm-blur-sm)) saturate(140%);
+  box-shadow: var(--gm-inner-highlight);
+  transition: background-color var(--gm-transition), border-color var(--gm-transition),
+    box-shadow var(--gm-transition), color var(--gm-transition);
+}
+
+html[data-arcode-theme="glassmorphism"] .gm-glass-interactive:hover {
+  background: var(--gm-glass-interactive-hover);
+  border-color: var(--gm-border-hover);
+  box-shadow: var(--gm-inner-highlight), var(--gm-glow-accent);
+}
+
+html[data-arcode-theme="glassmorphism"] .gm-glass-floating {
+  background: linear-gradient(160deg, rgba(25, 35, 65, 0.74), rgba(8, 13, 25, 0.88));
+  border: 1px solid var(--gm-border-default);
+  -webkit-backdrop-filter: blur(var(--gm-blur-lg)) saturate(150%);
+  backdrop-filter: blur(var(--gm-blur-lg)) saturate(150%);
+  box-shadow: var(--gm-shadow-floating), var(--gm-inner-highlight);
+}
+
+/* ---------------------------------------------------------------------
+   Titlebar + session tabs (glass capsules)
+   --------------------------------------------------------------------- */
+
+html[data-arcode-theme="glassmorphism"] header[data-slot="titlebar-v2"] {
+  background: linear-gradient(180deg, rgba(16, 24, 46, 0.66), rgba(8, 13, 25, 0.42));
+  -webkit-backdrop-filter: blur(22px) saturate(140%);
+  backdrop-filter: blur(22px) saturate(140%);
+  border-bottom: 1px solid var(--gm-border-default);
+  box-shadow: 0 10px 30px rgba(2, 5, 14, 0.35), var(--gm-inner-highlight);
+}
+
+html[data-arcode-theme="glassmorphism"] [data-slot="titlebar-tab-item"],
+html[data-arcode-theme="glassmorphism"] [data-titlebar-tab] {
+  border: 1px solid transparent;
+  border-radius: 10px;
+  transition: background-color var(--gm-transition), border-color var(--gm-transition),
+    color var(--gm-transition), box-shadow var(--gm-transition);
+}
+
+html[data-arcode-theme="glassmorphism"] [data-slot="titlebar-tab-item"]:hover,
+html[data-arcode-theme="glassmorphism"] [data-titlebar-tab]:hover {
+  background: var(--gm-glass-secondary);
+  border-color: var(--gm-border-default);
+  box-shadow: var(--gm-inner-highlight);
+}
+
+html[data-arcode-theme="glassmorphism"] [data-titlebar-tab][data-active]:not([data-active="false"]),
+html[data-arcode-theme="glassmorphism"] [data-titlebar-tab][aria-selected="true"],
+html[data-arcode-theme="glassmorphism"] [data-titlebar-tab][data-selected] {
+  background: linear-gradient(180deg, rgba(58, 86, 150, 0.40), rgba(24, 36, 66, 0.42));
+  border-color: var(--gm-border-active);
+  box-shadow: var(--gm-inner-highlight), 0 0 18px rgba(97, 155, 255, 0.18);
+  color: var(--gm-text-primary);
+}
+
+html[data-arcode-theme="glassmorphism"] [data-titlebar-tab] [data-slot="tab-close"]:hover {
+  background: rgba(255, 107, 125, 0.18);
+  border-radius: 6px;
+}
+
+/* ---------------------------------------------------------------------
+   Wordmark / Arcode logo glow
+   --------------------------------------------------------------------- */
+
+html[data-arcode-theme="glassmorphism"] [data-component="new-session-wordmark"] {
+  color: var(--gm-text-primary);
+  /* wordmark SVG paths paint with --icon-weak-base / --icon-base; brighten them for the glow */
+  --icon-weak-base: #edf2ff;
+  --icon-base: #b9c9e6;
+  filter: drop-shadow(0 0 22px rgba(97, 155, 255, 0.35))
+    drop-shadow(0 0 48px rgba(146, 116, 255, 0.18));
+}
+
+html[data-arcode-theme="glassmorphism"] [data-slot="wordmark-flat"] svg {
+  color: #f1f5ff;
+}
+
+/* route chunk caps the flat wordmark group at the Tailwind 0.16 idle class;
+   lift it inside the glass theme so the glow reads on the midnight canvas */
+html[data-arcode-theme="glassmorphism"] [data-component="new-session-wordmark"] .opacity-\[0\.16\] {
+  opacity: 0.5 !important;
+}
+
+/* ---------------------------------------------------------------------
+   Composer (command input glass panel)
+   --------------------------------------------------------------------- */
+
+html[data-arcode-theme="glassmorphism"] [data-component="composer"] {
+  background: linear-gradient(
+    155deg,
+    rgba(40, 55, 90, 0.40),
+    rgba(20, 30, 55, 0.48) 46%,
+    rgba(8, 13, 25, 0.52)
+  );
+  border: 1px solid var(--gm-border-default);
+  border-radius: var(--gm-radius-xl);
+  -webkit-backdrop-filter: blur(24px) saturate(150%);
+  backdrop-filter: blur(24px) saturate(150%);
+  box-shadow: var(--gm-shadow-panel), var(--gm-inner-highlight), 0 0 40px rgba(67, 139, 255, 0.08);
+  transition: border-color var(--gm-transition), box-shadow var(--gm-transition),
+    background-color var(--gm-transition);
+}
+
+html[data-arcode-theme="glassmorphism"] [data-component="composer"]:focus-within {
+  border-color: var(--gm-border-active);
+  box-shadow: var(--gm-shadow-panel), var(--gm-inner-highlight),
+    0 0 0 3px rgba(97, 155, 255, 0.16), 0 0 36px rgba(97, 155, 255, 0.20);
+}
+
+html[data-arcode-theme="glassmorphism"] [data-oc-motion] [data-component="composer"]:focus-within {
+  animation: none;
+}
+
+html[data-arcode-theme="glassmorphism"] [data-component="composer"] button {
+  transition: background-color var(--gm-transition), border-color var(--gm-transition),
+    color var(--gm-transition), box-shadow var(--gm-transition);
+}
+
+html[data-arcode-theme="glassmorphism"] [data-component="composer"] button:hover:not(:disabled):not([type="submit"]) {
+  background-color: var(--gm-glass-interactive-hover);
+}
+
+html[data-arcode-theme="glassmorphism"] [data-component="composer"] :is([data-slot="text-input-v2"], input[type="text"], textarea):focus-visible {
+  outline: none;
+}
+
+/* ---------------------------------------------------------------------
+   Repo / branch / path glass chips
+   --------------------------------------------------------------------- */
+
+html[data-arcode-theme="glassmorphism"] [data-slot="session-location-trigger"] {
+  background: var(--gm-glass-secondary);
+  border: 1px solid var(--gm-border-default);
+  border-radius: 999px;
+  -webkit-backdrop-filter: blur(var(--gm-blur-sm)) saturate(140%);
+  backdrop-filter: blur(var(--gm-blur-sm)) saturate(140%);
+  box-shadow: var(--gm-inner-highlight);
+  color: var(--gm-text-secondary);
+  transition: background-color var(--gm-transition), border-color var(--gm-transition),
+    color var(--gm-transition), box-shadow var(--gm-transition);
+}
+
+html[data-arcode-theme="glassmorphism"] [data-slot="session-location-trigger"]:hover {
+  background: var(--gm-glass-interactive-hover);
+  border-color: var(--gm-border-hover);
+  color: var(--gm-text-primary);
+  box-shadow: var(--gm-inner-highlight), var(--gm-glow-accent);
+}
+
+html[data-arcode-theme="glassmorphism"] [data-slot="session-location-project"],
+html[data-arcode-theme="glassmorphism"] [data-slot="session-location-worktree"] {
+  background: transparent;
+  border-color: transparent;
+  color: var(--gm-text-primary);
+}
+
+html[data-arcode-theme="glassmorphism"] [data-slot="new-session-location-path"] {
+  background: var(--gm-glass-secondary);
+  border: 1px solid var(--gm-border-default);
+  border-radius: 999px;
+  padding: 3px 10px;
+  -webkit-backdrop-filter: blur(var(--gm-blur-sm)) saturate(140%);
+  backdrop-filter: blur(var(--gm-blur-sm)) saturate(140%);
+  box-shadow: var(--gm-inner-highlight);
+  color: var(--gm-text-secondary);
+}
+
+html[data-arcode-theme="glassmorphism"] [data-component="sources-chip"] {
+  background: var(--gm-glass-secondary);
+  border: 1px solid var(--gm-border-default);
+  border-radius: 999px;
+  color: var(--gm-text-secondary);
+  -webkit-backdrop-filter: blur(var(--gm-blur-sm)) saturate(140%);
+  backdrop-filter: blur(var(--gm-blur-sm)) saturate(140%);
+  transition: background-color var(--gm-transition), border-color var(--gm-transition),
+    color var(--gm-transition);
+}
+
+html[data-arcode-theme="glassmorphism"] [data-component="sources-chip"]:hover {
+  background: var(--gm-glass-interactive-hover);
+  border-color: var(--gm-border-hover);
+  color: var(--gm-text-primary);
+}
+
+/* ---------------------------------------------------------------------
+   Footer control bar (.oc-toolbar) + pills
+   --------------------------------------------------------------------- */
+
+html[data-arcode-theme="glassmorphism"] .oc-toolbar {
+  background: linear-gradient(180deg, rgba(16, 25, 46, 0.62), rgba(8, 13, 25, 0.78));
+  -webkit-backdrop-filter: blur(24px) saturate(145%);
+  backdrop-filter: blur(24px) saturate(145%);
+  border-top: 1px solid var(--gm-border-default);
+  box-shadow: 0 -14px 40px rgba(2, 5, 14, 0.42), var(--gm-inner-highlight);
+}
+
+html[data-arcode-theme="glassmorphism"] .oc-toolbar-brand {
+  color: var(--gm-text-primary);
+}
+
+html[data-arcode-theme="glassmorphism"] .oc-toolbar-brand b {
+  background: linear-gradient(160deg, rgba(97, 155, 255, 0.26), rgba(146, 116, 255, 0.20));
+  border-color: var(--gm-border-hover);
+  border-radius: 9px;
+  color: var(--gm-accent-cyan);
+  box-shadow: var(--gm-inner-highlight), 0 0 18px rgba(97, 155, 255, 0.28);
+}
+
+html[data-arcode-theme="glassmorphism"] .oc-pill,
+html[data-arcode-theme="glassmorphism"] .oc-toolbar [data-slot="arcode-license-pill"] {
+  background: var(--gm-glass-secondary);
+  border: 1px solid var(--gm-border-default);
+  border-radius: 999px;
+  color: var(--gm-text-secondary);
+  -webkit-backdrop-filter: blur(var(--gm-blur-sm)) saturate(140%);
+  backdrop-filter: blur(var(--gm-blur-sm)) saturate(140%);
+  box-shadow: var(--gm-inner-highlight);
+  transition: background-color var(--gm-transition), border-color var(--gm-transition),
+    color var(--gm-transition), box-shadow var(--gm-transition);
+}
+
+html[data-arcode-theme="glassmorphism"] .oc-pill:hover:not(:disabled),
+html[data-arcode-theme="glassmorphism"] .oc-toolbar [data-slot="arcode-license-pill"]:hover {
+  background: var(--gm-glass-interactive-hover);
+  border-color: var(--gm-border-hover);
+  color: var(--gm-text-primary);
+  box-shadow: var(--gm-inner-highlight), var(--gm-glow-accent);
+}
+
+html[data-arcode-theme="glassmorphism"] .oc-pill[data-tone="accent"] {
+  border-color: var(--gm-border-active);
+  background: linear-gradient(180deg, rgba(97, 155, 255, 0.24), rgba(67, 139, 255, 0.14));
+  color: var(--gm-text-primary);
+}
+
+html[data-arcode-theme="glassmorphism"] .oc-toolbar a {
+  color: var(--gm-accent);
+}
+
+/* ---------------------------------------------------------------------
+   #ui-bar — bottom control strip injected by infinite-toolbar.js
+   --------------------------------------------------------------------- */
+
+html[data-arcode-theme="glassmorphism"] #ui-bar {
+  background: linear-gradient(180deg, rgba(20, 30, 55, 0.58), rgba(8, 13, 25, 0.80)) !important;
+  -webkit-backdrop-filter: blur(24px) saturate(145%);
+  backdrop-filter: blur(24px) saturate(145%);
+  border-top: 1px solid var(--gm-border-default) !important;
+  box-shadow: 0 -12px 36px rgba(2, 5, 14, 0.42), var(--gm-inner-highlight);
+  color: var(--gm-text-secondary);
+}
+
+html[data-arcode-theme="glassmorphism"] #ui-bar :is(button, a, .oc-egress-pill-group, .oc-autojb-pill-group) {
+  transition: background-color var(--gm-transition), border-color var(--gm-transition),
+    color var(--gm-transition), box-shadow var(--gm-transition), transform var(--gm-transition);
+}
+
+html[data-arcode-theme="glassmorphism"] #ui-bar :is(.oc-egress-pill-group, .oc-autojb-pill-group) {
+  border-radius: 999px;
+  -webkit-backdrop-filter: blur(var(--gm-blur-sm)) saturate(140%);
+  backdrop-filter: blur(var(--gm-blur-sm)) saturate(140%);
+}
+
+html[data-arcode-theme="glassmorphism"] #ui-bar button:hover:not(:disabled) {
+  box-shadow: 0 0 16px rgba(97, 155, 255, 0.18);
+}
+
+html[data-arcode-theme="glassmorphism"] #ui-toast {
+  background: linear-gradient(160deg, rgba(25, 35, 65, 0.82), rgba(8, 13, 25, 0.92)) !important;
+  color: var(--gm-text-primary) !important;
+  border: 1px solid var(--gm-border-hover) !important;
+  border-radius: var(--gm-radius-md) !important;
+  -webkit-backdrop-filter: blur(20px) saturate(140%);
+  backdrop-filter: blur(20px) saturate(140%);
+  box-shadow: var(--gm-shadow-floating) !important;
+}
+
+html[data-arcode-theme="glassmorphism"] #acd-panel {
+  background: linear-gradient(165deg, rgba(20, 30, 55, 0.86), rgba(8, 13, 25, 0.94)) !important;
+  border: 1px solid var(--gm-border-default) !important;
+  border-radius: var(--gm-radius-lg) !important;
+  color: var(--gm-text-primary) !important;
+  -webkit-backdrop-filter: blur(24px) saturate(150%);
+  backdrop-filter: blur(24px) saturate(150%);
+  box-shadow: var(--gm-shadow-floating) !important;
+}
+
+/* ---------------------------------------------------------------------
+   Overlays: dialogs, menus, listboxes, tooltips, popovers, notifications
+   --------------------------------------------------------------------- */
+
+html[data-arcode-theme="glassmorphism"] :is(
+  dialog,
+  [role="dialog"],
+  [role="menu"],
+  [role="listbox"],
+  [role="tooltip"],
+  [data-component="menu-v2-content"],
+  [data-component="dialog-v2"],
+  .toast-v2,
+  .oc-appearance
+) {
+  background: linear-gradient(160deg, rgba(25, 35, 65, 0.74), rgba(8, 13, 25, 0.88)) !important;
+  border: 1px solid var(--gm-border-default);
+  color: var(--gm-text-primary);
+  -webkit-backdrop-filter: blur(var(--gm-blur-lg)) saturate(150%);
+  backdrop-filter: blur(var(--gm-blur-lg)) saturate(150%);
+  box-shadow: var(--gm-shadow-floating), var(--gm-inner-highlight);
+}
+
+html[data-arcode-theme="glassmorphism"] [role="tooltip"] {
+  border-radius: var(--gm-radius-sm);
+  font-size: 12px;
+}
+
+html[data-arcode-theme="glassmorphism"] [data-component="dialog-overlay"] {
+  background-color: rgba(2, 4, 12, 0.58);
+  -webkit-backdrop-filter: blur(6px);
+  backdrop-filter: blur(6px);
+}
+
+html[data-arcode-theme="glassmorphism"] :is(
+  [role="option"],
+  [role="menuitem"],
+  [data-component="menu-v2-item"]
+) {
+  border-radius: var(--gm-radius-sm);
+  transition: background-color var(--gm-transition), color var(--gm-transition);
+}
+
+html[data-arcode-theme="glassmorphism"] :is(
+  [role="option"],
+  [role="menuitem"],
+  [data-component="menu-v2-item"]
+):hover {
+  background-color: var(--gm-glass-interactive-hover) !important;
+}
+
+html[data-arcode-theme="glassmorphism"] :is(
+  [role="option"],
+  [role="menuitem"],
+  [data-component="menu-v2-item"]
+):is([data-selected], [aria-selected="true"], [data-active]:not([data-active="false"])) {
+  background-color: var(--gm-glass-active) !important;
+  color: var(--gm-text-primary);
+}
+
+/* ---------------------------------------------------------------------
+   Appearance dialog + theme cards
+   --------------------------------------------------------------------- */
+
+html[data-arcode-theme="glassmorphism"] .oc-appearance {
+  border-color: var(--gm-border-hover);
+  background: linear-gradient(165deg, rgba(20, 30, 55, 0.86), rgba(8, 13, 25, 0.94)) !important;
+  box-shadow: 0 32px 90px rgba(0, 0, 0, 0.6), 0 0 0 1px rgba(160, 190, 255, 0.06),
+    0 0 60px rgba(67, 139, 255, 0.12) !important;
+}
+
+html[data-arcode-theme="glassmorphism"] .oc-appearance-header {
+  background: transparent;
+}
+
+html[data-arcode-theme="glassmorphism"] .oc-appearance-footer {
+  background: rgba(8, 13, 25, 0.55);
+  border-top-color: var(--gm-border-default);
+}
+
+html[data-arcode-theme="glassmorphism"] .oc-theme-card {
+  border-radius: var(--gm-radius-md);
+  color: var(--gm-text-primary);
+}
+
+html[data-arcode-theme="glassmorphism"] .oc-theme-preview {
+  border: 1px solid var(--gm-border-default);
+  border-radius: var(--gm-radius-md);
+  box-shadow: var(--gm-inner-highlight), 0 8px 20px rgba(0, 0, 0, 0.35);
+  transition: border-color var(--gm-transition), box-shadow var(--gm-transition),
+    transform var(--gm-transition);
+}
+
+html[data-arcode-theme="glassmorphism"] .oc-theme-card:hover .oc-theme-preview {
+  border-color: var(--gm-border-hover);
+  transform: translateY(-1px);
+  box-shadow: var(--gm-inner-highlight), 0 10px 26px rgba(0, 0, 0, 0.4),
+    0 0 20px rgba(97, 155, 255, 0.18);
+}
+
+html[data-arcode-theme="glassmorphism"] .oc-theme-card:is(
+  [data-active]:not([data-active="false"]),
+  [data-selected],
+  [aria-pressed="true"],
+  [aria-checked="true"],
+  [data-state="on"],
+  [data-state="checked"]
+) .oc-theme-preview {
+  border-color: var(--gm-border-active);
+  box-shadow: 0 0 0 2px rgba(97, 155, 255, 0.28), 0 0 24px rgba(97, 155, 255, 0.24);
+}
+
+html[data-arcode-theme="glassmorphism"] .oc-theme-caption {
+  color: var(--gm-text-secondary);
+}
+
+/* ---------------------------------------------------------------------
+   Inputs inside dialogs / appearance / engine forms
+   --------------------------------------------------------------------- */
+
+html[data-arcode-theme="glassmorphism"] :is(
+  [data-slot="text-input-v2"],
+  [role="dialog"] input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="color"]),
+  [role="dialog"] textarea,
+  [role="dialog"] select,
+  .oc-appearance input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="color"]),
+  .oc-appearance textarea,
+  .oc-appearance select
+) {
+  background-color: rgba(8, 13, 25, 0.50);
+  border-color: var(--gm-border-default);
+  color: var(--gm-text-primary);
+  transition: border-color var(--gm-transition), box-shadow var(--gm-transition),
+    background-color var(--gm-transition);
+}
+
+html[data-arcode-theme="glassmorphism"] :is(
+  [data-slot="text-input-v2"],
+  [role="dialog"] input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="color"]),
+  [role="dialog"] textarea,
+  [role="dialog"] select,
+  .oc-appearance input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="color"]),
+  .oc-appearance textarea,
+  .oc-appearance select
+):focus {
+  border-color: var(--gm-border-hover);
+  box-shadow: 0 0 0 3px rgba(97, 155, 255, 0.16);
+}
+
+/* ---------------------------------------------------------------------
+   Links + generic buttons
+   --------------------------------------------------------------------- */
+
+html[data-arcode-theme="glassmorphism"] a {
+  color: var(--gm-accent);
+}
+
+html[data-arcode-theme="glassmorphism"] a:hover {
+  color: var(--gm-accent-cyan);
+}
+
+html[data-arcode-theme="glassmorphism"] button[data-component="button-v2"] {
+  transition: background-color var(--gm-transition), border-color var(--gm-transition),
+    color var(--gm-transition), box-shadow var(--gm-transition);
+}
+
+/* ---------------------------------------------------------------------
+   Reduced motion
+   --------------------------------------------------------------------- */
+
+@media (prefers-reduced-motion: reduce) {
+  html[data-arcode-theme="glassmorphism"] #root::after {
+    animation: none !important;
+    transform: none !important;
+  }
+
+  html[data-arcode-theme="glassmorphism"] *,
+  html[data-arcode-theme="glassmorphism"] *::before,
+  html[data-arcode-theme="glassmorphism"] *::after {
+    transition-duration: 0.01ms !important;
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    scroll-behavior: auto !important;
+  }
+}
+
+/* ---------------------------------------------------------------------
+   Backdrop-filter fallback (opaque surfaces, same palette)
+   --------------------------------------------------------------------- */
+
+@supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+  html[data-arcode-theme="glassmorphism"] :is(
+    header[data-slot="titlebar-v2"],
+    [data-component="composer"],
+    .oc-toolbar,
+    #ui-bar,
+    #acd-panel
+  ) {
+    background: rgba(13, 20, 37, 0.94) !important;
+  }
+
+  html[data-arcode-theme="glassmorphism"] :is(
+    dialog,
+    [role="dialog"],
+    [role="menu"],
+    [role="listbox"],
+    [role="tooltip"],
+    [data-component="menu-v2-content"],
+    [data-component="dialog-v2"],
+    .toast-v2,
+    .oc-appearance,
+    #ui-toast
+  ) {
+    background: rgba(13, 20, 37, 0.97) !important;
+  }
+
+  html[data-arcode-theme="glassmorphism"] :is(
+    .oc-pill,
+    .oc-toolbar [data-slot="arcode-license-pill"],
+    [data-slot="session-location-trigger"],
+    [data-slot="new-session-location-path"],
+    [data-component="sources-chip"]
+  ) {
+    background: rgba(25, 35, 65, 0.92) !important;
+  }
+}
+
+
+/* ---------------------------------------------------------------------
+   Late-loaded chunk overrides
+   dropzone / route chunk CSS ships after this file and targets the
+   composer dock with [data-color-scheme=dark] + multi-attribute
+   selectors. Match or exceed that specificity here.
+   --------------------------------------------------------------------- */
+
+html[data-arcode-theme="glassmorphism"][data-color-scheme="dark"] [data-component="composer"],
+html[data-arcode-theme="glassmorphism"][data-color-scheme="dark"] [data-component="composer"][data-dock-border-underlay="true"],
+html[data-arcode-theme="glassmorphism"][data-color-scheme="dark"] [data-component="session-composer-dock"] [data-component="composer"],
+html[data-arcode-theme="glassmorphism"][data-color-scheme="dark"] [data-component="new-session"] [data-component="composer"] {
+  background: linear-gradient(
+    155deg,
+    rgba(40, 55, 90, 0.40),
+    rgba(20, 30, 55, 0.48) 46%,
+    rgba(8, 13, 25, 0.52)
+  );
+  border: 1px solid var(--gm-border-default);
+  border-radius: var(--gm-radius-xl);
+  -webkit-backdrop-filter: blur(24px) saturate(150%);
+  backdrop-filter: blur(24px) saturate(150%);
+  box-shadow: var(--gm-shadow-panel), var(--gm-inner-highlight), 0 0 40px rgba(67, 139, 255, 0.08);
+}
+
+html[data-arcode-theme="glassmorphism"][data-color-scheme="dark"] [data-component="composer"]:focus-within,
+html[data-arcode-theme="glassmorphism"][data-color-scheme="dark"] [data-component="composer"][data-dock-border-underlay="true"]:focus-within,
+html[data-arcode-theme="glassmorphism"][data-color-scheme="dark"] [data-component="session-composer-dock"] [data-component="composer"]:focus-within,
+html[data-arcode-theme="glassmorphism"][data-color-scheme="dark"] [data-component="new-session"] [data-component="composer"]:focus-within {
+  border-color: var(--gm-border-active);
+  box-shadow: var(--gm-shadow-panel), var(--gm-inner-highlight),
+    0 0 0 3px rgba(97, 155, 255, 0.16), 0 0 36px rgba(97, 155, 255, 0.20);
+}
+
+html[data-arcode-theme="glassmorphism"][data-color-scheme="dark"] [data-component="session-composer-dock"] [data-component="composer-suggestions"],
+html[data-arcode-theme="glassmorphism"][data-color-scheme="dark"] [data-component="new-session"] [data-component="composer-suggestions"],
+html[data-arcode-theme="glassmorphism"][data-color-scheme="dark"] [data-component="composer-suggestions"]:has(~ [data-component="composer"][data-dock-border-underlay="true"]) {
+  background: linear-gradient(160deg, rgba(25, 35, 65, 0.80), rgba(8, 13, 25, 0.90));
+  border: 1px solid var(--gm-border-default);
+  -webkit-backdrop-filter: blur(var(--gm-blur-lg)) saturate(150%);
+  backdrop-filter: blur(var(--gm-blur-lg)) saturate(150%);
+  box-shadow: var(--gm-shadow-floating), var(--gm-inner-highlight);
+}
+
+html[data-arcode-theme="glassmorphism"][data-color-scheme="dark"] [data-composer-pill] {
+  background: var(--gm-glass-interactive);
+  border-color: var(--gm-border-default);
+  border-radius: 10px;
+  color: var(--gm-text-primary);
+  -webkit-backdrop-filter: blur(var(--gm-blur-sm)) saturate(140%);
+  backdrop-filter: blur(var(--gm-blur-sm)) saturate(140%);
+  box-shadow: var(--gm-inner-highlight);
+  transition: background-color var(--gm-transition), border-color var(--gm-transition),
+    color var(--gm-transition), box-shadow var(--gm-transition);
+}
+
+html[data-arcode-theme="glassmorphism"][data-color-scheme="dark"] [data-composer-pill]:hover,
+html[data-arcode-theme="glassmorphism"][data-color-scheme="dark"] [data-composer-pill][data-state="open"] {
+  background: var(--gm-glass-interactive-hover);
+  border-color: var(--gm-border-hover);
+  color: var(--gm-text-primary);
+  box-shadow: var(--gm-inner-highlight), var(--gm-glow-accent);
+}
+
+html[data-arcode-theme="glassmorphism"][data-color-scheme="light"] [data-composer-pill] {
+  background: var(--gm-glass-interactive);
+  border-color: var(--gm-border-default);
+  border-radius: 10px;
+  color: var(--gm-text-primary);
+}
+
+html[data-arcode-theme="glassmorphism"][data-color-scheme="dark"] [data-composer-pill-panel] {
+  background: linear-gradient(160deg, rgba(25, 35, 65, 0.80), rgba(8, 13, 25, 0.90));
+  border: 1px solid var(--gm-border-default);
+  border-radius: var(--gm-radius-md);
+  -webkit-backdrop-filter: blur(var(--gm-blur-lg)) saturate(150%);
+  backdrop-filter: blur(var(--gm-blur-lg)) saturate(150%);
+  box-shadow: var(--gm-shadow-floating), var(--gm-inner-highlight);
+}

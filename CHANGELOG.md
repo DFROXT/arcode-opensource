@@ -5,6 +5,27 @@ application's own version scheme (see `app/VERSION`).
 
 ## [Unreleased]
 
+### Added — Experimental testing addon pack
+
+- **Testing launcher + addon runtime.** `Arcode Testing.exe` boots the desktop
+  app against an isolated testing profile (never touches the normal Arcode
+  profile) and enables the experimental addon layer: `Ctrl+K` Command Center,
+  `Alt+F` Fuel Gauge HUD, `Alt+Q` Prompt Queue, `Alt+A` Addon Loader, plus
+  DevTools. Addons load from `out/renderer/arcode-testing-addons/` via
+  `addons.json`: Hello World, Composer Snippets, Auto-Continue, Prompt
+  Library, Usage Ledger, Session Exporter, DOM X-Ray and Self-Test.
+  Docs: `docs/ARCODE-TESTING-ADDON.md`; self-check:
+  `node scripts/arcode-testing-tool.mjs`.
+- **Glassmorphism theme.** New `out/renderer/glassmorphism.css` plus matching
+  renderer tokens/theme entry (Midnight glass): translucent layers, accent
+  `#619bff`, boot background `#05070d` in `index.html` and
+  `oc-theme-preload.js`.
+- **Freebuff env guard.** `out/main/arcode-freebuff-guard.js` clears ambient
+  BYOK environment variables (`OPENAI_BASE_URL` & co.) before the bundled
+  freebuff binary starts, so Freebuff stays on the Freebuff session unless
+  `OLLBUFF_BASE_URL` is set explicitly; covered by
+  `npm run test:freebuff-guard`.
+
 ### Added — Android port
 
 - **Arcode for Android.** Native Kotlin + Jetpack Compose port under
