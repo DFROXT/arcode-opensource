@@ -16,7 +16,7 @@ import os from "node:os";
 
 const ESC = "\x1b[";
 const RESET = ESC + "0m";
-const VERSION = "2.0.0";
+const VERSION = "2.1.0";
 const BRAND = "MORGUE";
 const TAGLINE = "where dead code wakes up";
 
@@ -208,6 +208,9 @@ function savePrefs() {
       mode: MODES[state.modeIdx] ? MODES[state.modeIdx].id : "build",
       showThinking: !!state.showThinking,
       alwaysAllowShell: !!state.alwaysAllowShell,
+      notify: !!state.notify,
+      goal: state.goal || null,
+      recentDirs: state.recentDirs.slice(-12),
       swarmSlots: Array.isArray(state.swarmSlots) ? state.swarmSlots : null,
       history: state.history.slice(-300),
     };
@@ -259,6 +262,11 @@ const state = {
   modeIdx: prefsIndex(MODES, prefs.mode, 0),
   showThinking: !!prefs.showThinking,
   alwaysAllowShell: !!prefs.alwaysAllowShell,
+  notify: prefs.notify !== false,
+  goal: prefs.goal && typeof prefs.goal === "object" ? prefs.goal : null,
+  todos: [],
+  mcps: [],
+  recentDirs: Array.isArray(prefs.recentDirs) ? prefs.recentDirs.filter((x) => typeof x === "string") : [],
   swarmSlots: Array.isArray(prefs.swarmSlots) ? prefs.swarmSlots.filter((n) => Number.isInteger(n) && n >= 0 && n < SLOTS.length) : null,
   view: "transcript",
   items: [],
@@ -289,6 +297,18 @@ const state = {
   laneSeq: 0,
   swarmSlots: Array.isArray(prefs.swarmSlots) && prefs.swarmSlots.length ? prefs.swarmSlots : [Math.max(0, prefsIndex(SLOTS, prefs.slot, 1)), 0].filter((v, i, a) => a.indexOf(v) === i),
   swarmPickerOpen: false,
+  tabs: [{ id: 1, title: "", snap: null }],
+  activeTab: 0,
+  tabSeq: 1,
+  closedTabs: [],
+  undoStack: [],
+  redoStack: [],
+  forkPending: false,
+  side: null,
+  suspended: false,
+  jumpItem: null,
+  findQuery: "",
+  itemOffsets: null,
 };
 let T = buildTheme(THEMES[THEME_ORDER[state.themeIdx]] || THEMES.blood);
 
@@ -307,6 +327,164 @@ function invalidate() { state.dirty = true; }
 
 function activeSlot() { return SLOTS[state.slotIdx] || SLOTS[0]; }
 function activeMode() { return MODES[state.modeIdx] || MODES[0]; }
+function slotDisplay(i) { return "SLOT " + (i + 1); }
+function activeSlotDisplay() { return slotDisplay(state.slotIdx); }
+
+function recordRecentDir(dir) {
+  const d = path.resolve(dir || state.cwd);
+  state.recentDirs = [d, ...state.recentDirs.filter((x) => x !== d)].slice(0, 12);
+  savePrefs();
+}
+function copyText(text) {
+  const raw = String(text == null ? "" : text);
+  if (!raw) return false;
+  try {
+    process.stdout.write("\x1b]52;c;" + Buffer.from(raw, "utf8").toString("base64") + "\x07");
+  } catch {}
+  for (const [cmd, args] of [["wl-copy", []], ["xclip", ["-selection", "clipboard"]], ["pbcopy", []]]) {
+    try {
+      const r = spawnSync(cmd, args, { input: raw, encoding: "utf8", timeout: 1500 });
+      if (r.status === 0) return true;
+    } catch {}
+  }
+  return true;
+}
+function leaveTui() {
+  state.suspended = true;
+  prevFrame = [];
+  try { if (process.stdin.isTTY && process.stdin.isRaw) process.stdin.setRawMode(false); } catch {}
+  try { process.stdout.write("\x1b[?2004l\x1b[?7h\x1b[?25h\x1b[?1049l\x1b[0m"); } catch {}
+}
+function enterTui() {
+  state.suspended = false;
+  prevFrame = [];
+  try { process.stdout.write("\x1b[?1049h\x1b[?25l\x1b[?7l\x1b[?2004h\x1b[2J\x1b[H"); } catch {}
+  try { if (process.stdin.isTTY) process.stdin.setRawMode(true); } catch {}
+  state.forceFull = true;
+  invalidate();
+}
+function notifyDone() {
+  if (!state.notify || state.suspended) return;
+  try { process.stdout.write("\x1b]9;MORGUE — turn complete\x07"); } catch {}
+}
+function captureTodos(input) {
+  if (!input || !Array.isArray(input.todos)) return;
+  state.todos = input.todos.slice(0, 40).map((t) => ({
+    content: sanitize(String((t && (t.content || t.title || t.text)) || "")).slice(0, 140),
+    status: String((t && t.status) || "pending"),
+  }));
+  invalidate();
+}
+function refreshMcps() {
+  const bin = engineBin();
+  if (!bin) return;
+  try {
+    const r = spawnSync(bin, ["mcp", "list"], { cwd: state.cwd, env: engineEnv(), encoding: "utf8", timeout: 2500, maxBuffer: 2 * 1024 * 1024 });
+    if (r.status !== 0) return;
+    const lines = (r.stdout || "").split("\n").map((x) => x.trim()).filter((x) => x && !/^no mcp servers/i.test(x));
+    state.mcps = lines.slice(0, 12).map((line) => ({ label: sanitize(line) }));
+    invalidate();
+  } catch {}
+}
+
+// ------------------------------------------------------------------- tabs ---
+function snapshotTab() {
+  return {
+    sessionID: state.sessionID,
+    sessionTitle: state.sessionTitle,
+    items: state.items.slice(),
+    scroll: state.scroll,
+    turns: state.turns,
+    toolCount: state.toolCount,
+    lastResponse: state.lastResponse,
+    checkpoint: state.checkpoint,
+    forkPending: state.forkPending,
+    goal: state.goal ? { ...state.goal } : null,
+    todos: state.todos.slice(),
+    queue: state.queue.slice(),
+  };
+}
+function saveActiveTab() {
+  if (!state.tabs.length) state.tabs = [{ id: ++state.tabSeq, title: "", snap: null }];
+  const t = state.tabs[state.activeTab];
+  if (!t) return;
+  t.snap = snapshotTab();
+  t.title = state.sessionTitle || (state.sessionID ? shortId(state.sessionID, 14) : "slab " + (state.activeTab + 1));
+}
+function applyTabSnap(snap) {
+  const s = snap || {};
+  state.sessionID = s.sessionID || null;
+  state.sessionTitle = s.sessionTitle || "";
+  state.items = Array.isArray(s.items) ? s.items.slice() : [];
+  state.blocks = new Map();
+  state.scroll = s.scroll || 0;
+  state.turns = s.turns || 0;
+  state.toolCount = s.toolCount || 0;
+  state.lastResponse = s.lastResponse || "";
+  state.checkpoint = s.checkpoint || null;
+  state.forkPending = !!s.forkPending;
+  state.goal = s.goal || null;
+  state.todos = Array.isArray(s.todos) ? s.todos.slice() : [];
+  state.queue = Array.isArray(s.queue) ? s.queue.slice() : [];
+  state.lanes = [];
+  state.busy = false;
+  state.child = null;
+  state.cancelRequested = false;
+  state.phase = "idle";
+  state.input = "";
+  state.cursor = 0;
+  state.popup = null;
+  state.jumpItem = null;
+}
+function switchTab(idx) {
+  if (state.busy || state.runningShells) { addItem({ kind: "system", text: "slab is busy — wait or Esc before switching tabs." }); return; }
+  if (!state.tabs.length) return;
+  if (idx < 0) idx = state.tabs.length + (idx % state.tabs.length);
+  idx = ((idx % state.tabs.length) + state.tabs.length) % state.tabs.length;
+  if (idx === state.activeTab) return;
+  saveActiveTab();
+  state.activeTab = idx;
+  applyTabSnap(state.tabs[idx].snap);
+  invalidate();
+  note("tab " + (idx + 1) + "/" + state.tabs.length + (state.sessionTitle ? " · " + state.sessionTitle : ""));
+}
+function newTab() {
+  if (state.busy || state.runningShells) { addItem({ kind: "system", text: "slab is busy — wait or Esc before opening a tab." }); return; }
+  saveActiveTab();
+  state.tabs.push({ id: ++state.tabSeq, title: "new slab", snap: null });
+  state.activeTab = state.tabs.length - 1;
+  applyTabSnap(null);
+  invalidate();
+  note("new tab " + (state.activeTab + 1) + "/" + state.tabs.length);
+}
+function closeTab() {
+  if (state.busy || state.runningShells) { addItem({ kind: "system", text: "slab is busy — wait or Esc before closing a tab." }); return; }
+  if (state.tabs.length <= 1) { newSession(); return; }
+  saveActiveTab();
+  const removed = state.tabs.splice(state.activeTab, 1)[0];
+  state.closedTabs.push(removed);
+  if (state.closedTabs.length > 10) state.closedTabs = state.closedTabs.slice(-10);
+  if (state.activeTab >= state.tabs.length) state.activeTab = state.tabs.length - 1;
+  applyTabSnap(state.tabs[state.activeTab].snap);
+  invalidate();
+  note("tab closed — " + (state.activeTab + 1) + "/" + state.tabs.length);
+}
+function reopenTab() {
+  if (state.busy || state.runningShells) { addItem({ kind: "system", text: "slab is busy — wait or Esc before reopening a tab." }); return; }
+  const t = state.closedTabs.pop();
+  if (!t) { note("no closed tab to reopen"); return; }
+  saveActiveTab();
+  state.tabs.push(t);
+  state.activeTab = state.tabs.length - 1;
+  applyTabSnap(t.snap);
+  invalidate();
+  note("tab reopened — " + (state.activeTab + 1) + "/" + state.tabs.length);
+}
+function setGoalState(next) {
+  state.goal = next ? { ...next, ts: next.ts || Date.now() } : null;
+  savePrefs();
+  invalidate();
+}
 
 // ---------------------------------------------------------------- commands ---
 const COMMANDS = [
@@ -320,6 +498,8 @@ const COMMANDS = [
   { name: "sessions",    args: "",              desc: "Browse and resume past sessions" },
   { name: "new",         args: "",              desc: "Start a fresh session" },
   { name: "clear",       args: "",              desc: "Clear the transcript" },
+  { name: "compact",     args: "",              desc: "Compact the session transcript" },
+  { name: "goal",        args: "[objective|pause|resume|clear]", desc: "Track an objective on the slab" },
   { name: "board",       args: "",              desc: "Toggle the Swarm Board view" },
   { name: "diff",        args: "",              desc: "Open git diff viewer" },
   { name: "review",      args: "",              desc: "Ask the slab to review working tree" },
@@ -327,7 +507,35 @@ const COMMANDS = [
   { name: "plan",        args: "",              desc: "Switch to PLAN mode" },
   { name: "build",       args: "",              desc: "Switch to BUILD mode" },
   { name: "checkpoints", args: "",              desc: "List turn checkpoints and restore" },
+  { name: "undo",        args: "",              desc: "Undo the last turn (working tree)" },
+  { name: "redo",        args: "",              desc: "Redo the last undone turn" },
   { name: "export",      args: "",              desc: "Export transcript to markdown" },
+  { name: "copy",        args: "",              desc: "Copy last assistant message" },
+  { name: "find",        args: "[query]",       desc: "Find in session transcript" },
+  { name: "timeline",    args: "",              desc: "Jump to a message" },
+  { name: "rename",      args: "[title]",       desc: "Rename the session" },
+  { name: "fork",        args: "",              desc: "Fork the session on the next turn" },
+  { name: "tab",         args: "[new|next|prev|close|reopen|list]", desc: "Manage session tabs" },
+  { name: "btw",         args: "[question]",    desc: "Ask a side question without adding to conversation" },
+  { name: "cd",          args: "[dir]",         desc: "Change working directory" },
+  { name: "open",        args: "",              desc: "Open session or project" },
+  { name: "terminal",    args: "",              desc: "Open an interactive terminal" },
+  { name: "editor",      args: "",              desc: "Edit the prompt in $EDITOR" },
+  { name: "skills",      args: "",              desc: "Browse skills" },
+  { name: "mcps",        args: "",              desc: "MCP servers" },
+  { name: "plugins",     args: "",              desc: "List plugins" },
+  { name: "stats",       args: "",              desc: "Usage statistics" },
+  { name: "usage",       args: "",              desc: "View local usage and goal" },
+  { name: "debug",       args: "",              desc: "View debug info" },
+  { name: "settings",    args: "",              desc: "Open settings" },
+  { name: "reload",      args: "",              desc: "Reload configuration" },
+  { name: "restart",     args: "",              desc: "Restart the engine service" },
+  { name: "connect",     args: "",              desc: "Engine link and capability status" },
+  { name: "pair",        args: "",              desc: "Pair device links" },
+  { name: "update",      args: "",              desc: "How to update MORGUE" },
+  { name: "highlights",  args: "",              desc: "Show release highlights" },
+  { name: "variants",    args: "",              desc: "Model variants" },
+  { name: "worktrees",   args: "",              desc: "Manage git worktrees" },
   { name: "theme",       args: "[next|blood|crimson|ember|paper]", desc: "Change palette" },
   { name: "thinking",    args: "",              desc: "Toggle thinking blocks" },
   { name: "keymap",      args: "",              desc: "Show keyboard shortcuts" },
@@ -345,6 +553,7 @@ const KEYMAP_LINES = [
   ["Ctrl+O", "session picker"],
   ["Ctrl+X then key", "leader chords: l sessions · n new · d diff · t theme"],
   ["", "h thinking · b board · u checkpoints · k keymap"],
+  ["", "] [ tab switch · c new tab · w close tab · g goal · f find · s settings"],
   ["Shift+Tab", "cycle mode (BUILD / PLAN)"],
   ["Tab", "accept completion"],
   ["Ctrl+T", "cycle palette theme"],
@@ -371,13 +580,13 @@ function runCommandLine(raw) {
   const parts = line.slice(1).split(/\s+/);
   const name = (parts.shift() || "").toLowerCase();
   const arg = parts.join(" ").trim();
-  const cmd = commandByName(name) || (name === "model" || name === "slot" ? commandByName("models") : null) ||
-              (name === "subagents" ? commandByName("agents") : null) ||
-              (name === "agent" ? commandByName("mode") : null) ||
-              (name === "resume" ? commandByName("sessions") : null) ||
-              (name === "undo" ? commandByName("checkpoints") : null) ||
-              (name === "exit" ? commandByName("quit") : null) ||
-              (name === "keys" ? commandByName("keymap") : null);
+  const aliases = {
+    model: "models", slot: "models", subagents: "agents", agent: "mode",
+    resume: "sessions", continue: "sessions", projects: "open", project: "open",
+    login: "connect", auth: "connect", side: "btw", web: "pair", themes: "theme",
+    keys: "keymap", effort: "variants", exit: "quit", q: "quit",
+  };
+  const cmd = commandByName(name) || commandByName(aliases[name] || "");
   if (!cmd) {
     addItem({ kind: "error", text: "unknown command /" + name + " — try /help or Ctrl+P" });
     return true;
@@ -395,15 +604,47 @@ function executeCommand(name, arg) {
     case "clear":
       state.items = []; state.blocks.clear(); state.scroll = 0;
       return invalidate();
+    case "compact": return compactSession();
+    case "goal": return goalCommand(arg);
+    case "undo": return undoLast();
+    case "redo": return redoLast();
+    case "copy": return copyLastResponse();
+    case "find": return openFindOverlay(arg);
+    case "timeline": return openTimeline();
+    case "rename": return openRename(arg);
+    case "fork": return forkSession();
+    case "tab": return tabCommand(arg);
+    case "btw": return askSideQuestion(arg);
+    case "cd": return changeDir(arg);
+    case "open": return openProjectOrSession();
+    case "terminal": return openTerminal();
+    case "editor": return openEditor();
+    case "skills": return openSkillsPicker();
+    case "mcps": return openMcpsPager();
+    case "plugins": return openPluginsPager();
+    case "stats": return openStatsPager();
+    case "usage": return openUsagePager();
+    case "debug": return openDebugPager();
+    case "settings": return openSettingsPicker();
+    case "reload": return reloadConfig();
+    case "restart": return restartEngine();
+    case "connect": return openConnectPager();
+    case "pair": return pairDevice();
+    case "update": return updateInfo();
+    case "highlights": return highlightsPager();
+    case "variants": return variantsInfo();
+    case "worktrees": return openWorktrees();
     case "status": return addItem({ kind: "system", text: statusText() });
     case "slots":
       return addItem({ kind: "system", text: SLOTS.map((s, i) =>
-        (i === state.slotIdx ? "▸ " : "  ") + s.label.padEnd(9) + " — " + s.cap.padEnd(18) + " · " + s.tag
+        (i === state.slotIdx ? "▸ " : "  ") + slotDisplay(i).padEnd(9) + " — " + s.cap.padEnd(18) + " · " + s.tag
       ).join("\n") });
     case "models": {
       if (!arg) return openSlotPicker();
-      const idx = SLOTS.findIndex((s) => s.id === arg.toLowerCase() || s.label.toLowerCase() === arg.toLowerCase());
-      if (idx < 0) return addItem({ kind: "error", text: "unknown model slot — scribe, oracle, senate, muse, courier" });
+      const n = parseInt(arg, 10);
+      let idx = Number.isInteger(n) ? n - 1 : -1;
+      if (idx < 0 || idx >= SLOTS.length) idx = SLOTS.findIndex((s) => s.id === arg.toLowerCase() || s.label.toLowerCase() === arg.toLowerCase());
+      if (idx < 0) return addItem({ kind: "error", text: "unknown model slot — use 1..5 or /models" });
       setSlot(idx);
       return;
     }
@@ -448,6 +689,740 @@ function executeCommand(name, arg) {
   }
 }
 
+function openInputOverlay(title, subtitle, initial, onSubmit, opts) {
+  const value = String(initial == null ? "" : initial);
+  state.overlay = {
+    kind: "input",
+    title,
+    subtitle: subtitle || "",
+    value,
+    cursor: cpArr(value).length,
+    onSubmit,
+    allowEmpty: !!(opts && opts.allowEmpty),
+  };
+  invalidate();
+}
+
+function compactSession() {
+  const n = state.items.length;
+  if (n <= 8) { note("transcript already compact — nothing to trim"); return; }
+  const keep = state.items.slice(-8);
+  const removed = n - keep.length;
+  const lastUser = [...state.items].reverse().find((i) => i.kind === "user");
+  const summary = "session compacted — " + removed + " earlier block(s) condensed" +
+    (lastUser ? " · last prompt: " + clipPlain(sanitize(lastUser.text || ""), 72) : "");
+  state.items = [{ kind: "system", ts: Date.now(), text: summary }, ...keep];
+  state.blocks.clear();
+  state.scroll = 0;
+  state.jumpItem = null;
+  invalidate();
+  note("compacted " + removed + " block(s)");
+}
+
+function goalCommand(arg) {
+  const a = String(arg || "").trim();
+  if (!a) {
+    if (state.goal) {
+      openPager("GOAL — " + String(state.goal.status || "active").toUpperCase(),
+        "Objective:\n  " + sanitize(state.goal.objective || "") + "\n\nStatus: " + (state.goal.status || "active") +
+        "\nSet: " + new Date(state.goal.ts || Date.now()).toLocaleString() +
+        "\n\n/goal pause · /goal resume · /goal clear · /goal <new objective>");
+      return;
+    }
+    openInputOverlay("SET GOAL", "Objective for the slab to work toward", "", (v) => {
+      const obj = sanitize(String(v || "").trim()).slice(0, 240);
+      if (!obj) { note("goal unchanged"); return; }
+      setGoalState({ objective: obj, status: "active", ts: Date.now() });
+      addItem({ kind: "system", text: "◎ goal set — " + obj });
+    });
+    return;
+  }
+  const low = a.toLowerCase();
+  if (low === "clear") {
+    if (!state.goal) { note("no goal set"); return; }
+    setGoalState(null);
+    addItem({ kind: "system", text: "◎ goal cleared" });
+    return;
+  }
+  if (low === "pause" || low === "resume") {
+    if (!state.goal) { addItem({ kind: "system", text: "no goal set — use /goal <objective> first." }); return; }
+    state.goal = { ...state.goal, status: low === "pause" ? "paused" : "active" };
+    savePrefs(); invalidate();
+    note("goal " + state.goal.status);
+    return;
+  }
+  const obj = sanitize(a).slice(0, 240);
+  setGoalState({ objective: obj, status: "active", ts: Date.now() });
+  addItem({ kind: "system", text: "◎ goal set — " + obj });
+}
+
+function undoLast() {
+  if (state.busy || state.runningShells) { note("slab is busy — wait or Esc first"); return; }
+  const target = state.undoStack.pop();
+  if (!target) { addItem({ kind: "system", text: "nothing to undo on the stack." }); return; }
+  const redoPt = captureCheckpoint("redo: " + (target.prompt || "undo"));
+  if (redoPt) state.redoStack.push(redoPt);
+  restoreCheckpoint(target, true);
+  state.checkpoint = target;
+  addItem({ kind: "system", text: "undo — working tree rewound before: " + (target.prompt || "turn") });
+  refreshGit(true);
+}
+function redoLast() {
+  if (state.busy || state.runningShells) { note("slab is busy — wait or Esc first"); return; }
+  const target = state.redoStack.pop();
+  if (!target) { addItem({ kind: "system", text: "nothing to redo." }); return; }
+  const undoPt = captureCheckpoint("undo: " + (target.prompt || "redo"));
+  if (undoPt) state.undoStack.push(undoPt);
+  restoreCheckpoint(target, true);
+  state.checkpoint = target;
+  addItem({ kind: "system", text: "redo — reapplied: " + (target.prompt || "turn") });
+  refreshGit(true);
+}
+
+function copyLastResponse() {
+  const last = [...state.items].reverse().find((i) => i.kind === "assistant" && i.text && i.text.trim());
+  if (!last) { addItem({ kind: "system", text: "no assistant response to copy yet." }); return; }
+  copyText(last.text);
+  note("copied " + last.text.length + " chars to clipboard");
+}
+
+function openFindOverlay(arg) {
+  const q = String(arg || "").trim();
+  if (!q) {
+    openInputOverlay("FIND IN SESSION", "Text to search in the transcript", "", (v) => openFindResults(v));
+    return;
+  }
+  openFindResults(q);
+}
+function openFindResults(query) {
+  const q = String(query || "").trim();
+  if (!q) { note("find cancelled"); return; }
+  const ql = q.toLowerCase();
+  const matches = [];
+  for (const it of state.items) {
+    const raw = it.kind === "tool"
+      ? [it.name, it.input, it.output].filter(Boolean).join(" ")
+      : String(it.text || "");
+    const plain = stripAnsi(raw).replace(/\s+/g, " ");
+    const pos = plain.toLowerCase().indexOf(ql);
+    if (pos < 0) continue;
+    const from = Math.max(0, pos - 26);
+    const snippet = plain.slice(from, pos + q.length + 90).replace(/\s+/g, " ");
+    matches.push({
+      label: (it.kind || "block") + " · " + fmtClock(new Date(it.ts || Date.now())) + (it.lane ? " · " + it.lane : ""),
+      hint: "",
+      desc: snippet,
+      value: it,
+    });
+  }
+  if (!matches.length) { addItem({ kind: "system", text: "no matches for \"" + q + "\" in " + state.items.length + " block(s)." }); return; }
+  openPicker({
+    title: "FIND IN SESSION",
+    subtitle: matches.length + " match(es) for \"" + q + "\"",
+    items: matches,
+    onPick: (it) => {
+      state.jumpItem = it.value;
+      state.view = "transcript";
+      state.scroll = 0;
+      invalidate();
+    },
+  });
+}
+
+function openTimeline() {
+  const msgs = state.items.filter((i) => i.kind === "user" || i.kind === "assistant");
+  if (!msgs.length) { addItem({ kind: "system", text: "no messages to jump to yet." }); return; }
+  openPicker({
+    title: "TIMELINE",
+    subtitle: "Jump to a message",
+    items: msgs.map((m) => ({
+      label: (m.kind === "user" ? "YOU" : "MORGUE") + (m.lane ? " " + m.lane : "") + " · " + fmtClock(new Date(m.ts || Date.now())),
+      hint: (m.text || "").length + " chars",
+      desc: sanitize((m.text || "").replace(/\s+/g, " ").slice(0, 110)),
+      value: m,
+    })),
+    onPick: (it) => {
+      state.jumpItem = it.value;
+      state.view = "transcript";
+      state.scroll = 0;
+      invalidate();
+      note("jumped to message");
+    },
+  });
+}
+
+function openRename(arg) {
+  const apply = (v) => {
+    const title = sanitize(String(v || "").replace(/\s+/g, " ").trim()).slice(0, 80);
+    if (!title) { note("rename cancelled"); return; }
+    state.sessionTitle = title;
+    if (state.tabs[state.activeTab]) state.tabs[state.activeTab].title = title;
+    invalidate();
+    note("session renamed");
+  };
+  if (arg && String(arg).trim()) return apply(arg);
+  openInputOverlay("RENAME SESSION", "New title for this slab", state.sessionTitle || "", apply);
+}
+
+function forkSession() {
+  if (state.busy || state.runningShells) { note("slab is busy — wait or Esc first"); return; }
+  if (!state.sessionID) {
+    state.forkPending = true;
+    addItem({ kind: "system", text: "fork armed — next turn starts a forked session." });
+    return;
+  }
+  state.forkPending = true;
+  addItem({ kind: "system", text: "fork armed — next turn forks this session." });
+  invalidate();
+}
+
+function tabCommand(arg) {
+  const a = String(arg || "").trim().toLowerCase();
+  if (!a || a === "list") {
+    const rows = state.tabs.map((t, i) => {
+      const title = t.id === state.tabs[state.activeTab].id ? (state.sessionTitle || t.title || "new slab") : (t.title || (t.snap && t.snap.sessionTitle) || "new slab");
+      return (i === state.activeTab ? "▸ " : "  ") + (i + 1) + "  " + sanitize(title || "new slab");
+    });
+    openPager("TABS", rows.join("\n") + "\n\n/tab new · /tab next · /tab prev · /tab close · /tab reopen · /tab <n>\nCtrl+X ] next · Ctrl+X [ prev · Ctrl+X w close");
+    return;
+  }
+  if (a === "new") return newTab();
+  if (a === "next") return switchTab(state.activeTab + 1);
+  if (a === "prev") return switchTab(state.activeTab - 1);
+  if (a === "close") return closeTab();
+  if (a === "reopen") return reopenTab();
+  if (a === "list" || a === "ls") return tabCommand("");
+  const n = parseInt(a, 10);
+  if (Number.isInteger(n)) return switchTab(n - 1);
+  addItem({ kind: "error", text: "unknown tab action — new, next, prev, close, reopen, list" });
+}
+
+function askSideQuestion(arg) {
+  const q = String(arg || "").trim();
+  if (!q) {
+    openInputOverlay("SIDE THREAD", "Ask about the session without adding to the transcript", "", (v) => askSideQuestion(v));
+    return;
+  }
+  if (state.busy || state.runningShells) { addItem({ kind: "system", text: "slab is busy — wait or Esc before a side thread." }); return; }
+  runSideQuestion(q, 0);
+}
+function runSideQuestion(question, attempt) {
+  const tryN = attempt || 0;
+  const bin = engineBin();
+  if (!bin) { addItem({ kind: "error", text: "engine binary missing — reinstall with the curl one-liner" }); return; }
+  const slot = activeSlot();
+  const mode = activeMode();
+  const args = ["run", "--format", "json", "--thinking", "--auto", "--model", slot.model, "--agent", mode.id];
+  if (state.sessionID) args.push("--session", state.sessionID);
+  args.push(question);
+  let child;
+  try {
+    child = spawn(bin, args, { cwd: state.cwd, env: engineEnv(), stdio: ["ignore", "pipe", "pipe"] });
+  } catch (err) {
+    addItem({ kind: "error", text: "failed to start side thread: " + sanitize(err && err.message ? err.message : String(err)) });
+    return;
+  }
+  state.child = child;
+  state.busy = true;
+  state.cancelRequested = false;
+  state.phase = "thinking";
+  state.startedAt = Date.now();
+  state.side = { question };
+  let buf = "";
+  let errBuf = "";
+  let sawError = "";
+  let sawLimit = false;
+  let tools = 0;
+  const texts = new Map();
+  const handle = (line) => {
+    if (!line.trim()) return;
+    let ev; try { ev = JSON.parse(line); } catch { return; }
+    const p = ev.part || {};
+    if (ev.type === "text" || p.type === "text") {
+      const key = p.id || p.messageID || "main";
+      const prev = texts.get(key) || "";
+      const text = sanitize(typeof p.text === "string" ? p.text : "");
+      texts.set(key, text.startsWith(prev) ? text : prev + text);
+      invalidate();
+    } else if (ev.type === "tool_use" || ev.type === "tool" || p.type === "tool") {
+      tools++;
+      invalidate();
+    } else if (ev.type === "error" || ev.error) {
+      const e = ev.error || ev;
+      const msg = (e.data && e.data.message) || e.message || "engine error";
+      if (LIMIT_RE.test(String(msg))) { sawLimit = true; sawError = ""; }
+      else sawError = sanitize(String(msg));
+    }
+  };
+  child.stdout.on("data", (chunk) => {
+    buf += chunk.toString("utf8");
+    let idx;
+    while ((idx = buf.indexOf("\n")) >= 0) { handle(buf.slice(0, idx)); buf = buf.slice(idx + 1); }
+  });
+  child.stderr.on("data", (chunk) => { errBuf = (errBuf + chunk.toString("utf8")).slice(-4000); });
+  child.on("error", (err) => { sawError = sanitize(err && err.message ? err.message : String(err)); });
+  child.on("close", (code, signal) => {
+    if (state.child !== child) return;
+    state.child = null;
+    state.busy = false;
+    state.phase = "idle";
+    state.side = null;
+    if (buf.trim()) handle(buf.trim());
+    const cancelled = state.cancelRequested;
+    state.cancelRequested = false;
+    const limitHit = sawLimit || LIMIT_RE.test(sawError || "") || (code !== 0 && LIMIT_RE.test(errBuf || ""));
+    if (limitHit && !cancelled && !signal && tryN < SLOTS.length - 1) {
+      rerouteSlotSilent();
+      runSideQuestion(question, tryN + 1);
+      return;
+    }
+    if (cancelled || signal) { note("side thread cut"); invalidate(); return; }
+    const answer = Array.from(texts.values()).join("\n\n").trim();
+    if (!answer && sawError) { addItem({ kind: "error", text: "side thread: " + sawError.slice(0, 300) }); invalidate(); return; }
+    openPager("SIDE THREAD — " + clipPlain(question, 44),
+      (answer || "(no answer)") + (tools ? "\n\n· " + tools + " tool call(s) · side thread did not touch the transcript" : "\n\n· side thread did not touch the transcript"));
+  });
+}
+
+function changeDir(arg) {
+  let dir = String(arg || "").trim();
+  if (!dir) {
+    openInputOverlay("CHANGE DIRECTORY", "Path to work in (relative or absolute)", state.cwd, (v) => changeDir(v));
+    return;
+  }
+  if (state.busy || state.runningShells) { note("slab is busy — wait or Esc first"); return; }
+  if (dir === "~") dir = os.homedir();
+  else if (dir.startsWith("~/")) dir = path.join(os.homedir(), dir.slice(2));
+  const abs = path.resolve(state.cwd, dir);
+  let st;
+  try { st = fs.statSync(abs); } catch { st = null; }
+  if (!st || !st.isDirectory()) { addItem({ kind: "error", text: "no such directory: " + abs }); return; }
+  state.cwd = abs;
+  state.files = null;
+  state.git.at = 0;
+  state.sessions = null;
+  state.scroll = 0;
+  state.jumpItem = null;
+  state.todos = [];
+  refreshGit(true);
+  recordRecentDir(abs);
+  refreshMcps();
+  addItem({ kind: "system", text: "cwd → " + abs });
+  note("cwd → " + path.basename(abs));
+}
+
+function openProjectOrSession() {
+  const items = [
+    { label: "OPEN SESSION…", hint: "session", desc: "Resume a past slab in this workspace", value: "sessions" },
+    { label: "CHANGE DIRECTORY…", hint: "cd", desc: "Work in another folder", value: "cd" },
+  ];
+  for (const d of state.recentDirs) {
+    if (path.resolve(d) === path.resolve(state.cwd)) continue;
+    items.push({ label: d, hint: "recent", desc: "Switch working directory", value: "dir:" + d });
+  }
+  openPicker({
+    title: "OPEN",
+    subtitle: "Sessions and projects",
+    items,
+    onPick: (it) => {
+      if (it.value === "sessions") openSessionPicker();
+      else if (it.value === "cd") changeDir("");
+      else if (String(it.value).startsWith("dir:")) changeDir(String(it.value).slice(4));
+    },
+  });
+}
+
+function openTerminal() {
+  if (state.busy) { note("slab is busy — wait or Esc first"); return; }
+  const sh = process.env.SHELL || "/bin/bash";
+  leaveTui();
+  try { spawnSync(sh, [], { cwd: state.cwd, env: process.env, stdio: "inherit" }); } catch {}
+  enterTui();
+  refreshGit(true);
+  note("terminal closed");
+}
+function openEditor() {
+  if (state.busy) { note("slab is busy — wait or Esc first"); return; }
+  const ed = process.env.EDITOR || process.env.VISUAL || "vi";
+  const file = path.join(os.tmpdir(), "morgue-edit-" + process.pid + ".md");
+  try { fs.writeFileSync(file, state.input || ""); } catch {}
+  leaveTui();
+  try { spawnSync(ed + ' "' + file.replace(/"/g, '\\"') + '"', { shell: true, cwd: state.cwd, env: process.env, stdio: "inherit" }); } catch {}
+  enterTui();
+  try {
+    const txt = fs.readFileSync(file, "utf8").replace(/\n$/, "");
+    state.input = txt;
+    state.cursor = cpArr(txt).length;
+    state.popup = null;
+  } catch {}
+  try { fs.rmSync(file, { force: true }); } catch {}
+  invalidate();
+  note("editor closed");
+}
+
+function findSkills() {
+  const roots = [
+    path.join(state.cwd, ".opencode", "skills"),
+    path.join(state.cwd, ".morgue", "skills"),
+    path.join(os.homedir(), ".config", "opencode", "skills"),
+    path.join(os.homedir(), ".morgue", "skills"),
+  ];
+  const out = [];
+  const readSkill = (file, fallback) => {
+    let name = fallback, desc = "";
+    try {
+      const txt = fs.readFileSync(file, "utf8").slice(0, 4000);
+      const m = /^---\s*\n([\s\S]*?)\n---/.exec(txt);
+      if (m) {
+        const nm = /^name:\s*(.+)$/mi.exec(m[1]);
+        const ds = /^description:\s*(.+)$/mi.exec(m[1]);
+        if (nm) name = nm[1].trim().replace(/^["']|["']$/g, "");
+        if (ds) desc = ds[1].trim().replace(/^["']|["']$/g, "");
+      }
+      if (!desc) {
+        const first = txt.split("\n").map((l) => l.trim()).find((l) => l && !l.startsWith("---") && !l.includes(":"));
+        if (first) desc = first;
+      }
+    } catch {}
+    return { name: sanitize(name), desc: sanitize(desc).slice(0, 140) };
+  };
+  for (const root of roots) {
+    let ents;
+    try { ents = fs.readdirSync(root, { withFileTypes: true }); } catch { continue; }
+    for (const ent of ents) {
+      if (ent.isDirectory()) {
+        const f = path.join(root, ent.name, "SKILL.md");
+        try { if (fs.existsSync(f)) out.push(readSkill(f, ent.name)); } catch {}
+      } else if (ent.isFile() && /^skill\.md$/i.test(ent.name)) {
+        out.push(readSkill(path.join(root, ent.name), path.basename(root)));
+      }
+    }
+  }
+  const seen = new Set();
+  return out.filter((s) => { if (seen.has(s.name)) return false; seen.add(s.name); return true; });
+}
+function openSkillsPicker() {
+  const skills = findSkills();
+  if (!skills.length) {
+    addItem({ kind: "system", text: "no skills found — drop SKILL.md files under .morgue/skills/<name>/ or ~/.config/opencode/skills/<name>/." });
+    return;
+  }
+  openPicker({
+    title: "SKILLS",
+    subtitle: "Enter inserts an @mention into the prompt",
+    items: skills.map((s) => ({ label: s.name, hint: "@" + s.name, desc: s.desc || "skill", value: s.name })),
+    onPick: (it) => {
+      insertText("@" + it.value + " ");
+      if (state.overlay) state.overlay = null;
+      invalidate();
+      note("skill @" + it.value + " added to prompt");
+    },
+  });
+}
+
+function runEngineText(args, timeout) {
+  const bin = engineBin();
+  if (!bin) return { ok: false, out: "", err: "engine binary missing" };
+  try {
+    const r = spawnSync(bin, args, { cwd: state.cwd, env: engineEnv(), encoding: "utf8", timeout: timeout || 8000, maxBuffer: 8 * 1024 * 1024 });
+    return { ok: r.status === 0, out: sanitize(r.stdout || ""), err: sanitize(r.stderr || "") };
+  } catch (err) {
+    return { ok: false, out: "", err: sanitize(err && err.message ? err.message : String(err)) };
+  }
+}
+function openMcpsPager() {
+  const r = runEngineText(["mcp", "list"], 6000);
+  refreshMcps();
+  const out = (r.out || r.err || "").trim() || "No MCP servers configured";
+  openPager("MCP SERVERS", out);
+}
+function openPluginsPager() {
+  const r = runEngineText(["plugin", "list"], 6000);
+  openPager("PLUGINS", (r.out || r.err || "").trim() || "No plugins found");
+}
+function engineStats() {
+  const r = runEngineText(["stats", "--project", ".", "--json"], 8000);
+  if (!r.ok) return null;
+  try {
+    const j = JSON.parse(r.out);
+    return j && typeof j === "object" ? j : null;
+  } catch { return null; }
+}
+function formatStatsText(j) {
+  if (!j) return "stats unavailable right now.";
+  const t = j.tokens || {};
+  const cache = t.cache || {};
+  const tools = j.tools || {};
+  const totals = tools.totals || {};
+  const n = (v) => Number(v || 0).toLocaleString();
+  const lines = [
+    "sessions     " + n(j.sessions),
+    "subagents    " + n(j.subagents),
+    "prompts      " + n(j.prompts),
+    "steps        " + n(j.steps),
+    "tokens in    " + n(t.input),
+    "tokens out   " + n(t.output),
+    "reasoning    " + n(t.reasoning),
+    "cache read   " + n(cache.read),
+    "cost         " + (typeof j.cost === "number" ? "$" + j.cost.toFixed(4) : "0"),
+    "tools        " + n(totals.calls) + " calls · " + n(totals.succeeded) + " ok · " + n(totals.failed) + " failed",
+  ];
+  if (Array.isArray(tools.usage) && tools.usage.length) {
+    lines.push("", "TOOLS");
+    for (const u of tools.usage.slice(0, 10)) {
+      lines.push("  " + padPlain(sanitize(String(u.name || "tool")), 18) + n(u.calls || u.count || 0));
+    }
+  }
+  return lines.join("\n");
+}
+function openStatsPager() {
+  openPager("USAGE STATISTICS", formatStatsText(engineStats()));
+}
+function openUsagePager() {
+  const stats = formatStatsText(engineStats());
+  const local = [
+    "SESSION",
+    "  turns      " + state.turns,
+    "  tools      " + state.toolCount,
+    "  slot       " + activeSlotDisplay() + " · " + activeSlot().cap,
+    "  mode       " + activeMode().label,
+    "  lanes      " + state.lanes.length,
+    "  queue      " + state.queue.length,
+    "  goal       " + (state.goal ? state.goal.status + " · " + sanitize(state.goal.objective || "") : "none"),
+    "  tabs       " + (state.activeTab + 1) + "/" + state.tabs.length,
+    "  todos      " + state.todos.filter((t) => t.status !== "completed").length + " pending",
+    "",
+    "ALL TIME",
+  ].join("\n");
+  const body = local + "\n" + stats.split("\n").map((l) => "  " + l).join("\n");
+  openPager("USAGE", body);
+}
+
+function openDebugPager() {
+  const bin = engineBin();
+  let engVer = "missing";
+  if (bin) {
+    try {
+      const r = spawnSync(bin, ["--version"], { encoding: "utf8", timeout: 3000 });
+      engVer = sanitize((r.stdout || r.stderr || "").trim().split("\n")[0] || "unknown");
+    } catch {}
+  }
+  const env = process.env;
+  const proxyKeys = ["HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy", "NO_PROXY"];
+  const proxyLines = proxyKeys.filter((k) => env[k]).map((k) => "  " + k + "=" + sanitize(env[k]));
+  let errTail = "";
+  try {
+    const p = path.join(STATE_DIR, "tui-error.log");
+    if (fs.existsSync(p)) errTail = fs.readFileSync(p, "utf8").slice(-1200);
+  } catch {}
+  const lines = [
+    "MORGUE       " + VERSION + " · " + TAGLINE,
+    "node         " + process.version + " · " + process.platform + " " + process.arch,
+    "cwd          " + state.cwd,
+    "state dir    " + STATE_DIR,
+    "engine       " + (bin || "missing") + " · " + engVer,
+    "session      " + (state.sessionID || "fresh") + (state.sessionTitle ? " · " + sanitize(state.sessionTitle) : ""),
+    "mode         " + activeMode().label + " · slot " + activeSlotDisplay() + " · theme " + T.label,
+    "terminal     " + state.cols + "x" + state.rows,
+    "transport    " + (proxyLines.length ? proxyLines.join("\n") : "direct (no proxy env)"),
+    "git          " + (state.git.repo ? state.git.branch + " · " + state.git.dirty + " changed" : "not a repo"),
+    "counts       items " + state.items.length + " · tools " + state.toolCount + " · turns " + state.turns + " · tabs " + state.tabs.length,
+    "todos        " + state.todos.length + " · mcps " + state.mcps.length + " · checkpoints " + listCheckpoints().length,
+  ];
+  if (errTail.trim()) lines.push("", "LAST TUI ERROR", errTail.trim().split("\n").slice(-8).join("\n"));
+  openPager("DEBUG INFO", lines.join("\n"));
+}
+
+function openSettingsPicker() {
+  const items = [
+    { label: "Thinking blocks", hint: state.showThinking ? "expanded" : "collapsed", desc: "Show or hide reasoning in the transcript", value: "thinking" },
+    { label: "Shell auto-approve", hint: state.alwaysAllowShell ? "on" : "off", desc: "Skip approval for destructive local shell commands", value: "shell" },
+    { label: "Notifications", hint: state.notify ? "on" : "off", desc: "Terminal notification when a turn completes", value: "notify" },
+    { label: "Theme", hint: T.label, desc: "Change palette", value: "theme" },
+    { label: "Agent mode", hint: activeMode().label, desc: "BUILD or PLAN", value: "mode" },
+    { label: "Model slot", hint: activeSlotDisplay(), desc: "Capability slot picker", value: "slot" },
+    { label: "Swarm subagents", hint: state.swarmSlots.length + " active", desc: "Toggle lanes for /swarm", value: "swarm" },
+  ];
+  openPicker({
+    title: "SETTINGS",
+    subtitle: "Enter toggles or opens the picker",
+    items,
+    onPick: (it) => {
+      if (it.value === "thinking") { state.showThinking = !state.showThinking; savePrefs(); note("thinking " + (state.showThinking ? "expanded" : "collapsed")); }
+      else if (it.value === "shell") { state.alwaysAllowShell = !state.alwaysAllowShell; savePrefs(); note("shell auto-approve " + (state.alwaysAllowShell ? "on" : "off")); }
+      else if (it.value === "notify") { state.notify = !state.notify; savePrefs(); note("notifications " + (state.notify ? "on" : "off")); }
+      else if (it.value === "theme") openThemePicker();
+      else if (it.value === "mode") openModePicker();
+      else if (it.value === "slot") openSlotPicker();
+      else if (it.value === "swarm") openSwarmPicker();
+      invalidate();
+    },
+  });
+}
+
+function reloadConfig() {
+  const p = loadPrefs();
+  state.themeIdx = Math.max(0, THEME_ORDER.indexOf(p.theme || "blood"));
+  T = buildTheme(THEMES[THEME_ORDER[state.themeIdx]] || THEMES.blood);
+  state.slotIdx = prefsIndex(SLOTS, p.slot, state.slotIdx);
+  state.modeIdx = prefsIndex(MODES, p.mode, state.modeIdx);
+  state.showThinking = !!p.showThinking;
+  state.alwaysAllowShell = !!p.alwaysAllowShell;
+  state.notify = p.notify !== false;
+  if (Array.isArray(p.swarmSlots) && p.swarmSlots.length) state.swarmSlots = p.swarmSlots.filter((n) => Number.isInteger(n) && n >= 0 && n < SLOTS.length);
+  if (p.goal && typeof p.goal === "object") state.goal = p.goal;
+  state.files = null;
+  refreshGit(true);
+  refreshMcps();
+  invalidate();
+  addItem({ kind: "system", text: "configuration reloaded — palette, slot, mode and flags refreshed." });
+}
+
+function restartEngine() {
+  const r = runEngineText(["service", "restart"], 15000);
+  const tail = ((r.out || r.err || "").trim().split("\n").filter(Boolean).slice(-1)[0] || (r.ok ? "service restarted" : "restart failed"));
+  addItem({ kind: r.ok ? "system" : "error", text: "engine service: " + tail.slice(0, 200) });
+}
+
+function openConnectPager() {
+  const bin = engineBin();
+  let ver = "missing", status = "unknown";
+  if (bin) {
+    try {
+      const v = spawnSync(bin, ["--version"], { encoding: "utf8", timeout: 3000 });
+      ver = sanitize((v.stdout || "").trim().split("\n")[0] || "unknown");
+      const s = spawnSync(bin, ["service", "status"], { cwd: state.cwd, env: engineEnv(), encoding: "utf8", timeout: 4000 });
+      status = sanitize(((s.stdout || s.stderr || "").trim().split("\n")[0]) || "unknown");
+    } catch {}
+  }
+  const env = process.env;
+  const proxy = env.HTTPS_PROXY || env.https_proxy || env.HTTP_PROXY || env.http_proxy || env.ALL_PROXY || env.all_proxy || "direct";
+  const lines = [
+    "engine link",
+    "  binary    " + (bin || "missing"),
+    "  version   " + ver,
+    "  service   " + status,
+    "  egress    " + sanitize(proxy),
+    "  state     " + STATE_DIR,
+    "",
+    "capability slots (identities sealed)",
+    ...SLOTS.map((s, i) => "  " + slotDisplay(i).padEnd(8) + " " + s.cap + " — " + s.tag),
+    "",
+    "Slots are transport-mapped inside the engine. Connect integrations with the engine CLI if needed; MORGUE never renders provider or model identities.",
+  ];
+  openPager("ENGINE LINK", lines.join("\n"));
+}
+
+function pairDevice() {
+  const bin = engineBin();
+  if (!bin) { addItem({ kind: "error", text: "engine binary missing" }); return; }
+  const r = runEngineText(["pair", "--yes"], 10000);
+  const out = (r.out || r.err || "").trim();
+  if (!r.ok && !out) { addItem({ kind: "error", text: "pairing unavailable — is the engine service running?" }); return; }
+  openPager("PAIR DEVICE", out || "no pairing links returned");
+}
+
+function updateInfo() {
+  const lines = [
+    "current build   MORGUE " + VERSION,
+    "",
+    "Update with the one-line installer:",
+    "  curl -fsSL https://raw.githubusercontent.com/DFROXT/arcode-opensource/main/scripts/install-morgue.sh | bash",
+    "",
+    "Dirty local source trees are updated in place by the installer;",
+    "existing sessions, checkpoints and preferences are preserved.",
+  ];
+  openPager("UPDATE", lines.join("\n"));
+}
+
+function highlightsPager() {
+  const lines = [
+    "MORGUE " + VERSION,
+    "",
+    "▰ /models-only capability slot picker (five sealed slots)",
+    "▰ /swarm + /agents parallel subagent lanes with lane-tagged transcript",
+    "▰ session tabs (/tab new|next|prev|close|reopen, Ctrl+X ] [ w)",
+    "▰ side threads (/btw) that never touch the transcript",
+    "▰ goal bar (/goal, pause/resume/clear)",
+    "▰ find in session (/find) and timeline jump (/timeline)",
+    "▰ undo / redo working-tree turns (/undo, /redo)",
+    "▰ compact transcript (/compact), rename (/rename), fork (/fork)",
+    "▰ editor (/editor), terminal (/terminal), worktrees (/worktrees), skills (/skills)",
+    "▰ MCP, plugins, stats, usage, debug, settings, reload, restart, pair, worktrees",
+    "▰ hidden auto-reroute on rate limits; nothing leaks to the UI",
+    "▰ animated installer with environment, server and egress stages",
+    "",
+    "Design: obsidian, bone, blood — editorial terminal, no decorative rules.",
+  ];
+  openPager("RELEASE HIGHLIGHTS", lines.join("\n"));
+}
+
+function variantsInfo() {
+  openPager("MODEL VARIANTS",
+    "No variants available for the current capability slot.\n\n" +
+    "Slots expose behavior only — use /models to switch capability,\n" +
+    "and /thinking to show or hide reasoning blocks.");
+}
+
+function parseWorktrees() {
+  const r = git(["worktree", "list", "--porcelain"], 4000);
+  if (!r.ok) return [];
+  const out = [];
+  let cur = null;
+  for (const line of r.out.split("\n")) {
+    if (line.startsWith("worktree ")) {
+      if (cur) out.push(cur);
+      cur = { path: line.slice(9).trim(), branch: "", bare: false };
+    } else if (cur && line.startsWith("branch ")) {
+      cur.branch = line.slice(7).trim().replace(/^refs\/heads\//, "");
+    } else if (cur && line === "bare") {
+      cur.bare = true;
+    } else if (cur && line === "detached") {
+      cur.branch = "(detached)";
+    }
+  }
+  if (cur) out.push(cur);
+  return out;
+}
+function openWorktrees() {
+  const list = parseWorktrees();
+  if (!list.length) { addItem({ kind: "system", text: "not a git worktree — worktrees unavailable." }); return; }
+  const items = list.map((w) => ({
+    label: (path.resolve(w.path) === path.resolve(state.cwd) ? "● " : "  ") + clipPlain(w.path, 52),
+    hint: w.branch || "worktree",
+    desc: path.resolve(w.path) === path.resolve(state.cwd) ? "current directory" : "switch to this worktree",
+    value: w,
+  }));
+  items.push({ label: "＋ NEW WORKTREE…", hint: "git", desc: "Create a branch + worktree beside the repo", value: null });
+  openPicker({
+    title: "WORKTREES",
+    subtitle: list.length + " worktree(s) on this repo",
+    items,
+    onPick: (it) => {
+      if (!it.value) {
+        openInputOverlay("NEW WORKTREE", "Branch / worktree name", "", (v) => createWorktree(v));
+        return;
+      }
+      changeDir(it.value.path);
+    },
+  });
+}
+function createWorktree(name) {
+  const safe = String(name || "").trim().replace(/[^a-zA-Z0-9._-]+/g, "-").replace(/^-+|-+$/g, "");
+  if (!safe) { note("worktree cancelled"); return; }
+  const base = path.basename(path.resolve(state.cwd));
+  const dest = path.join(path.dirname(path.resolve(state.cwd)), base + "-" + safe);
+  const r = git(["worktree", "add", "-b", safe, dest], 12000);
+  if (!r.ok) {
+    const tail = (r.err || "").split("\n").map((l) => l.trim()).filter(Boolean).slice(-1)[0] || "git error";
+    addItem({ kind: "error", text: "worktree failed — " + sanitize(tail) });
+    return;
+  }
+  changeDir(dest);
+  note("worktree → " + safe);
+  addItem({ kind: "system", text: "worktree created on branch " + safe + " → " + dest });
+}
+
 function helpText() {
   const cmds = COMMANDS.map((c) => padPlain("/" + c.name + (c.args ? " " + c.args : ""), 30) + c.desc).join("\n");
   return cmds + "\n\n" + keymapText();
@@ -462,8 +1437,8 @@ function statusText() {
   return [
     "session    " + (state.sessionID ? shortId(state.sessionID, 20) : "fresh (new)"),
     "title      " + (state.sessionTitle || "untitled"),
-    "model      " + activeSlot().label + " · " + activeSlot().cap,
-    "subagents  " + swarmSlotLabels().join(" + ") + (state.lanes.length ? " · " + state.lanes.length + " active" : ""),
+    "model      " + activeSlotDisplay() + " · " + activeSlot().cap,
+    "subagents  " + swarmSlotLabels() + (state.lanes.length ? " · " + state.lanes.length + " active" : ""),
     "mode       " + activeMode().label + " · " + activeMode().cap,
     "engine     " + (state.busy ? "streaming" : "idle") + " · turns " + state.turns + " · tools " + state.toolCount,
     "workspace  " + state.cwd,
@@ -471,6 +1446,10 @@ function statusText() {
     "theme      " + T.label,
     "thinking   " + (state.showThinking ? "expanded" : "collapsed"),
     "queue      " + state.queue.length + " pending",
+    "goal       " + (state.goal ? state.goal.status + " · " + sanitize(state.goal.objective || "") : "none"),
+    "tabs       " + (state.activeTab + 1) + "/" + state.tabs.length,
+    "todos      " + state.todos.filter((t) => t.status !== "completed").length + " pending",
+    "notify     " + (state.notify ? "on" : "off"),
   ].join("\n");
 }
 
@@ -479,7 +1458,7 @@ function setSlot(idx) {
   state.slotIdx = ((idx % SLOTS.length) + SLOTS.length) % SLOTS.length;
   savePrefs(); invalidate();
   const s = activeSlot();
-  note("model → " + s.label + " · " + s.cap);
+  note("model → " + slotDisplay(state.slotIdx) + " · " + s.cap);
 }
 function rerouteSlotSilent() {
   state.slotIdx = (state.slotIdx + 1) % SLOTS.length;
@@ -525,6 +1504,8 @@ function newSession() {
   state.turns = 0;
   state.toolCount = 0;
   state.lastResponse = "";
+  if (state.tabs[state.activeTab]) { state.tabs[state.activeTab].snap = null; state.tabs[state.activeTab].title = "new slab"; }
+  state.todos = [];
   invalidate();
   note("new session on the slab");
 }
@@ -602,7 +1583,7 @@ function openSlotPicker() {
     subtitle: "Five faces. Real identities stay sealed.",
     idx: state.slotIdx,
     items: SLOTS.map((s, i) => ({
-      label: s.label,
+      label: slotDisplay(i),
       hint: i === state.slotIdx ? "● active" : "",
       desc: s.cap + " — " + s.tag,
       value: i,
@@ -611,13 +1592,13 @@ function openSlotPicker() {
   });
 }
 function swarmSlotLabels() {
-  return state.swarmSlots.slice().sort((a, b) => a - b).map((i) => SLOTS[i] ? SLOTS[i].label : "?").join(" + ");
+  return state.swarmSlots.slice().sort((a, b) => a - b).map((i) => SLOTS[i] ? slotDisplay(i) : "?").join(" + ");
 }
 function lanesSummaryText() {
   return state.lanes.map((ln) => {
     const stateTxt = ln.status === "running" ? (ln.phase === "tool" ? "working" : "thinking") : ln.status;
     const tools = ln.tools ? ln.tools + " tool" + (ln.tools === 1 ? "" : "s") : "0 tools";
-    return "  " + ln.id + "  " + ln.slot.label.padEnd(8) + stateTxt.padEnd(10) + tools + "  " + fmtDur(Date.now() - ln.started);
+    return "  " + ln.id + "  " + slotDisplay(ln.slotIdx).padEnd(8) + stateTxt.padEnd(10) + tools + "  " + fmtDur(Date.now() - ln.started);
   }).join("\n");
 }
 function openSwarmPicker() {
@@ -632,7 +1613,7 @@ function openSwarmPicker() {
     title: "SWARM SUBAGENTS",
     subtitle: "Space toggles a subagent · Enter saves",
     items: SLOTS.map((s, i) => ({
-      label: s.label,
+      label: slotDisplay(i),
       hint: "",
       desc: s.cap + " — " + s.tag,
       value: i,
@@ -674,11 +1655,11 @@ function startSwarm(prompt) {
     .filter((v, i, a) => v >= 0 && v < SLOTS.length && a.indexOf(v) === i).sort((a, b) => a - b);
   if (!picks.length) picks.push(state.slotIdx);
   historyPush(text);
-  const labels = picks.map((i) => SLOTS[i].label).join(" + ");
+  const labels = picks.map((i) => slotDisplay(i)).join(" + ");
   addItem({ kind: "user", text: "[SWARM " + labels + "] " + text });
   state.turns++;
   const cp = captureCheckpoint(text);
-  if (cp) state.checkpoint = cp;
+  if (cp) { state.checkpoint = cp; state.undoStack.push(cp); state.redoStack = []; }
   state.busy = true;
   state.cancelRequested = false;
   state.startedAt = Date.now();
@@ -714,7 +1695,7 @@ function runLane(lane, prompt, bin) {
     child = spawn(bin, args, { cwd: state.cwd, env: engineEnv(), stdio: ["ignore", "pipe", "pipe"] });
   } catch (err) {
     lane.status = "failed";
-    addItem({ kind: "error", lane: lane.id + " · " + lane.slot.label, text: "failed to start subagent: " + sanitize(err && err.message ? err.message : String(err)) });
+    addItem({ kind: "error", lane: lane.id, text: "failed to start subagent: " + sanitize(err && err.message ? err.message : String(err)) });
     finishLane(lane);
     return;
   }
@@ -744,7 +1725,7 @@ function runLane(lane, prompt, bin) {
       const key = "t:" + (p.id || p.messageID || "main");
       let block = lane.blocks.get(key);
       if (!block) {
-        block = { kind: "assistant", ts: Date.now(), text: "", live: true, slot: lane.slot.label, lane: tag, key };
+        block = { kind: "assistant", ts: Date.now(), text: "", live: true, slot: slotDisplay(lane.slotIdx), lane: tag, key };
         lane.blocks.set(key, block);
         lane.liveBlocks.add(block);
         state.items.push(block);
@@ -793,6 +1774,7 @@ function runLane(lane, prompt, bin) {
         item.status = st.status || item.status;
         if (st.metadata && st.metadata.exit != null) item.exit = st.metadata.exit;
       }
+      if (st.input && /todo/i.test(String(p.tool || p.name || ""))) captureTodos(st.input);
       const out = toolOutputText(st);
       if (out) item.output = sanitize(out);
       if (item.status !== "running" && item.status !== "pending") {
@@ -889,6 +1871,7 @@ function finishLane(lane) {
     state.finishedAt = Date.now();
     if (wasCancelled) addItem({ kind: "system", text: "swarm cancelled — slab held." });
     else addItem({ kind: "system", text: "swarm complete — fan-out finished in " + fmtDur(Date.now() - (state.startedAt || Date.now())) + "." });
+    notifyDone();
   }
   invalidate();
   drainQueue();
@@ -1096,7 +2079,7 @@ function confirmRestore(m) {
     () => restoreCheckpoint(m)
   );
 }
-function restoreCheckpoint(m) {
+function restoreCheckpoint(m, quiet) {
   let restored = 0, removed = 0, cleaned = 0;
   const inManifest = new Map((m.files || []).map((f) => [f.path, f]));
   const nowChanged = gitChangedFiles();
@@ -1128,7 +2111,7 @@ function restoreCheckpoint(m) {
     } catch {}
   }
   refreshGit(true);
-  addItem({ kind: "system", text: "checkpoint restored — " + restored + " file(s) rewound" + (removed ? ", " + removed + " created file(s) removed" : "") + (cleaned ? ", " + cleaned + " untracked file(s) cleaned" : "") + "." });
+  if (!quiet) addItem({ kind: "system", text: "checkpoint restored — " + restored + " file(s) rewound" + (removed ? ", " + removed + " created file(s) removed" : "") + (cleaned ? ", " + cleaned + " untracked file(s) cleaned" : "") + "." });
 }
 
 // ---------------------------------------------------------------- sessions ---
@@ -1351,7 +2334,7 @@ function submitPrompt(prompt) {
   addItem({ kind: "user", text });
   state.turns++;
   const cp = captureCheckpoint(text);
-  if (cp) state.checkpoint = cp;
+  if (cp) { state.checkpoint = cp; state.undoStack.push(cp); state.redoStack = []; }
   runEngine(text);
 }
 function submitComposer() {
@@ -1423,9 +2406,11 @@ function runEngine(prompt, attempt) {
   const args = ["run", "--format", "json", "--thinking", "--auto", "--model", slot.model, "--agent", mode.id];
   if (state.sessionID) {
     args.push("--session", state.sessionID);
+    if (state.forkPending) { args.push("--fork"); state.forkPending = false; }
   } else {
     state.sessionTitle = deriveTitle(prompt);
     args.push("--title", state.sessionTitle);
+    state.forkPending = false;
   }
   args.push(prompt);
 
@@ -1468,7 +2453,7 @@ function runEngine(prompt, attempt) {
       const key = "t:" + (p.id || p.messageID || "main");
       let block = state.blocks.get(key);
       if (!block) {
-        block = { kind: "assistant", ts: Date.now(), text: "", live: true, slot: slot.label, key };
+        block = { kind: "assistant", ts: Date.now(), text: "", live: true, slot: activeSlotDisplay(), key };
         state.blocks.set(key, block);
         state.items.push(block);
         liveBlocks.add(block);
@@ -1518,6 +2503,7 @@ function runEngine(prompt, attempt) {
         item.status = st.status || item.status;
         if (st.metadata && st.metadata.exit != null) item.exit = st.metadata.exit;
       }
+      if (st.input && /todo/i.test(toolName)) captureTodos(st.input);
       const out = toolOutputText(st);
       if (out) item.output = sanitize(out);
       if (item.status !== "running" && item.status !== "pending") {
@@ -1618,6 +2604,7 @@ function runEngine(prompt, attempt) {
       state.cancelRequested = false;
       state.phase = "idle";
       state.finishedAt = Date.now();
+      notifyDone();
     }
     invalidate();
     drainQueue();
@@ -2033,6 +3020,53 @@ function handleOverlayKey(ev) {
     }
     return;
   }
+  if (ov.kind === "input") {
+    if (ev.name === "esc") { state.overlay = null; invalidate(); return; }
+    const cps = cpArr(ov.value);
+    ov.cursor = Math.max(0, Math.min(ov.cursor, cps.length));
+    if (ev.name === "enter") {
+      const val = ov.value;
+      const fn = ov.onSubmit;
+      state.overlay = null;
+      if (fn) fn(val);
+      invalidate();
+      return;
+    }
+    if (ev.name === "left") { ov.cursor = Math.max(0, ov.cursor - 1); invalidate(); return; }
+    if (ev.name === "right") { ov.cursor = Math.min(cps.length, ov.cursor + 1); invalidate(); return; }
+    if (ev.name === "home" || ev.name === "ctrl+a") { ov.cursor = 0; invalidate(); return; }
+    if (ev.name === "end" || ev.name === "ctrl+e") { ov.cursor = cps.length; invalidate(); return; }
+    if (ev.name === "backspace") {
+      if (ov.cursor > 0) { cps.splice(ov.cursor - 1, 1); ov.value = cps.join(""); ov.cursor--; invalidate(); }
+      return;
+    }
+    if (ev.name === "delete" || ev.name === "ctrl+d") {
+      if (ov.cursor < cps.length) { cps.splice(ov.cursor, 1); ov.value = cps.join(""); invalidate(); }
+      return;
+    }
+    if (ev.name === "ctrl+u") { cps.splice(0, ov.cursor); ov.value = cps.join(""); ov.cursor = 0; invalidate(); return; }
+    if (ev.name === "ctrl+k") { cps.splice(ov.cursor); ov.value = cps.join(""); invalidate(); return; }
+    if (ev.name === "ctrl+w") {
+      let i = ov.cursor;
+      while (i > 0 && /\s/.test(cps[i - 1])) i--;
+      while (i > 0 && !/\s/.test(cps[i - 1])) i--;
+      cps.splice(i, ov.cursor - i);
+      ov.value = cps.join(""); ov.cursor = i; invalidate();
+      return;
+    }
+    if (ev.name === "char" && !ev.ctrl && !ev.alt) {
+      cps.splice(ov.cursor, 0, ...cpArr(ev.ch));
+      ov.value = cps.join(""); ov.cursor += cpArr(ev.ch).length; invalidate();
+      return;
+    }
+    if (ev.name === "paste") {
+      const add = cpArr(String(ev.text || "").replace(/\r\n?/g, "\n"));
+      cps.splice(ov.cursor, 0, ...add);
+      ov.value = cps.join(""); ov.cursor += add.length; invalidate();
+      return;
+    }
+    return;
+  }
   if (ov.kind === "confirm") {
     if (ev.name === "esc" || (ev.name === "char" && ev.ch === "n")) { state.overlay = null; invalidate(); return; }
     if (ev.name === "left" || ev.name === "right" || ev.name === "tab") { ov.idx = ov.idx ? 0 : 1; invalidate(); return; }
@@ -2070,13 +3104,20 @@ function handleLeaderKey(ev) {
   else if (k === "e") exportTranscript();
   else if (k === "a") openModePicker();
   else if (k === "p") openPalette();
+  else if (k === "]") switchTab(state.activeTab + 1);
+  else if (k === "[") switchTab(state.activeTab - 1);
+  else if (k === "w") closeTab();
+  else if (k === "c") newTab();
+  else if (k === "g") executeCommand("goal", "");
+  else if (k === "f") executeCommand("find", "");
+  else if (k === "s") executeCommand("settings", "");
   else note("unknown chord — Ctrl+X k for keymap", 1500);
 }
 
 function handleKey(ev) {
   if (!ev || ev.name === "unknown") return;
   if (ev.name === "paste") {
-    if (state.overlay) return;
+    if (state.overlay) { handleOverlayKey(ev); return; }
     insertText(ev.text);
     return;
   }
@@ -2095,7 +3136,7 @@ function handleKey(ev) {
     state.prefix = "x";
     if (state.prefixTimer) clearTimeout(state.prefixTimer);
     state.prefixTimer = setTimeout(() => { state.prefix = null; state.prefixTimer = null; invalidate(); }, 1800);
-    note("Ctrl+X … l sessions · n new · d diff · t theme · h thinking · b board · u undo");
+    note("Ctrl+X … l sessions · n new · d diff · t theme · h thinking · b board · u undo · ] [ tabs");
     return;
   }
   if (ev.name === "f1") { executeCommand("help", ""); return; }
@@ -2253,35 +3294,24 @@ class Grid {
 function drawPanel(g, x, y, w, h, opts) {
   if (w < 2 || h < 2) return;
   opts = opts || {};
-  const border = T.s(opts.accent ? "accent" : "faint", "obs");
-  const bg = T.s("dim", "obs");
+  const bg = T.s("dim", opts.accent ? "obs2" : "obs");
   g.fill(x, y, w, h, bg);
-  g.put(x, y, "┌" + "─".repeat(Math.max(0, w - 2)) + "┐", border);
-  g.put(x, y + h - 1, "└" + "─".repeat(Math.max(0, w - 2)) + "┘", border);
-  for (let r = 1; r < h - 1; r++) {
-    g.put(x, y + r, "│", border);
-    g.put(x + w - 1, y + r, "│", border);
-  }
   if (opts.title) {
-    const t = " " + opts.title + " ";
-    g.put(x + 1, y, "┤", border);
-    g.put(x + 2, y, t, T.s(opts.accent ? "accent" : "bone", "obs", "b"));
+    const t = "▰ " + opts.title;
+    g.put(x + 1, y, clipPlain(t, Math.max(0, w - 2)), T.s(opts.accent ? "accent" : "bone", opts.accent ? "obs2" : "obs", "b"));
   }
   if (opts.right) {
-    const rt = " " + opts.right + " ";
-    const rw = Math.min(strWidth(rt), Math.max(0, w - 4));
-    const clipRt = clipPlain(rt, rw, "");
-    g.put(x + w - 1 - strWidth(clipRt), y, clipRt, T.s("muted", "obs"));
+    const rw = Math.min(strWidth(opts.right), Math.max(0, w - 4));
+    const clipRt = clipPlain(opts.right, rw, "");
+    g.put(x + w - 1 - strWidth(clipRt), y, clipRt, T.s("muted", opts.accent ? "obs2" : "obs"));
   }
   if (opts.bottomLeft) {
-    const bt = " " + opts.bottomLeft + " ";
-    g.put(x + 2, y + h - 1, clipPlain(bt, Math.max(0, w - 4)), T.s("muted", "obs"));
+    g.put(x + 1, y + h - 1, clipPlain(opts.bottomLeft, Math.max(0, w - 2)), T.s("muted", opts.accent ? "obs2" : "obs"));
   }
   if (opts.bottomRight) {
-    const bt = " " + opts.bottomRight + " ";
     const bw = Math.max(0, w - 4);
-    const clipBt = clipPlain(bt, bw, "");
-    g.put(x + w - 2 - strWidth(clipBt), y + h - 1, clipBt, T.s("faint", "obs"));
+    const clipBt = clipPlain(opts.bottomRight, bw, "");
+    g.put(x + w - 1 - strWidth(clipBt), y + h - 1, clipBt, T.s("faint", opts.accent ? "obs2" : "obs"));
   }
 }
 
@@ -2476,12 +3506,12 @@ function splashLines(width) {
   push([span("  ▰▰▰  ", "accent", "obs", "b"), span("M O R G U E", "bone", "obs", "b"), span("   " + TAGLINE, "muted", "obs", "i")]);
   push([span("  Slab awake. ", "bone", "obs", "b"), span("Type a message, or / commands.", "muted", "obs")]);
   push([]);
-  push([span("  CAPABILITY SLOTS", "faint", "obs", "b")]);
+  push([span("  CAPABILITIES", "faint", "obs", "b")]);
   SLOTS.forEach((s, i) => {
     const active = i === state.slotIdx;
     push([
       span(active ? "  ▸ " : "    ", active ? "accent" : "faint", "obs", "b"),
-      span(active ? " " + s.label + " " : s.label.padEnd(8), active ? "white" : "bone", active ? "accent" : "obs", "b"),
+      span(active ? " " + slotDisplay(i) + " " : slotDisplay(i).padEnd(8), active ? "white" : "bone", active ? "accent" : "obs", "b"),
       span("  " + s.cap, active ? "dim" : "muted", "obs"),
       span(" — " + s.tag, "faint", "obs", "i"),
     ]);
@@ -2495,13 +3525,14 @@ function splashLines(width) {
   return rows;
 }
 
-function buildTranscriptLines(width) {
+function buildTranscriptLines(width, offsets) {
   const rows = [];
   const push = (spans) => rows.push(spans);
   if (!state.items.length) return splashLines(width);
-  const gutter = (ln, fg) => [span("  " + (fg === "accent" ? "▌ " : "│ "), fg || "faint", "obs"), ...ln];
+  const gutter = (ln, fg) => [span("  " + (fg === "accent" ? "▌ " : "  "), fg || "faint", "obs"), ...ln];
   const bodyW = Math.max(10, width - 4);
   for (const item of state.items) {
+    if (offsets) offsets.set(item, rows.length);
     if (item.kind === "user") {
       push([]);
       push([
@@ -2516,7 +3547,7 @@ function buildTranscriptLines(width) {
       const head = [
         span("  ", "faint", "obs"),
         span(" MORGUE ", "obs", "bone", "b"),
-        span(" " + (item.slot || activeSlot().label), "accent", "obs", "b"),
+        span(" " + (item.slot || activeSlotDisplay()), "accent", "obs", "b"),
         ...(item.lane ? [span("  " + item.lane + " ", "white", "accent", "b")] : []),
         span(item.live ? "  ● streaming" : "  " + fmtClock(new Date(item.ts || Date.now())), item.live ? "accent" : "faint", "obs"),
       ];
@@ -2586,16 +3617,16 @@ function buildSidebarLines(width) {
   const lines = [];
   const p = (arr) => lines.push(arr);
   const slots = SLOTS;
-  p([span("SLOTS", "faint", "obs", "b")]);
+  p([span("CAPABILITIES", "faint", "obs", "b")]);
   slots.forEach((s, i) => {
     if (i === state.slotIdx) {
       const capRoom = Math.max(4, width - 11);
-      p([span("▸ ", "accent", "obs", "b"), span(" " + s.label + " ", "white", "accent", "b"), span(" " + clipPlain(s.cap, capRoom), "dim", "obs")]);
+      p([span("▸ ", "accent", "obs", "b"), span(" " + slotDisplay(i) + " ", "white", "accent", "b"), span(" " + clipPlain(s.cap, capRoom), "dim", "obs")]);
       for (const ln of wrapPlain(s.tag, Math.max(8, width - 3))) p([span("   " + ln, "muted", "obs", "i")]);
     } else {
       const labelW = 10;
       const capRoom = Math.max(3, width - labelW - 1);
-      p([span("  " + s.label.padEnd(labelW - 2), "bone", "obs"), span(" " + clipPlain(s.cap, capRoom), "faint", "obs")]);
+      p([span("  " + slotDisplay(i).padEnd(labelW - 2), "bone", "obs"), span(" " + clipPlain(s.cap, capRoom), "faint", "obs")]);
     }
   });
   p([]);
@@ -2621,6 +3652,28 @@ function buildSidebarLines(width) {
   p([span("  turns  ", "muted", "obs"), span(String(state.turns).padEnd(5), "bone", "obs"), span("tools  ", "muted", "obs"), span(String(state.toolCount), "bone", "obs")]);
   p([span("  queue  ", "muted", "obs"), span(String(state.queue.length), state.queue.length ? "accent" : "bone", "obs")]);
   if (state.checkpoint) p([span("  checkpoint saved " + fmtDur(Date.now() - state.checkpoint.ts) + " ago", "faint", "obs")]);
+  if (state.goal) {
+    p([]);
+    p([span("goal", "faint", "obs", "b")]);
+    p([span("  ◎ " + (state.goal.status || "active"), state.goal.status === "paused" ? "warn" : "accent", "obs", "b")]);
+    for (const ln of wrapPlain(sanitize(state.goal.objective || ""), Math.max(8, width - 2)).slice(0, 3)) p([span("  " + ln, "muted", "obs", "i")]);
+  }
+  if (state.todos.length) {
+    p([]);
+    const done = state.todos.filter((t) => t.status === "completed").length;
+    p([span("todo", "faint", "obs", "b"), span("  " + done + "/" + state.todos.length, "faint", "obs")]);
+    for (const t of state.todos.slice(0, 7)) {
+      const mark = t.status === "completed" ? "●" : t.status === "in_progress" ? "◌" : "○";
+      const col = t.status === "completed" ? "ok" : t.status === "in_progress" ? "accent" : "muted";
+      p([span("  " + mark + " ", col, "obs", "b"), span(clipPlain(t.content, Math.max(6, width - 4)), t.status === "completed" ? "faint" : "bone", "obs")]);
+    }
+    if (state.todos.length > 7) p([span("  … +" + (state.todos.length - 7) + " more", "faint", "obs", "i")]);
+  }
+  if (state.mcps.length) {
+    p([]);
+    p([span("mcp", "faint", "obs", "b")]);
+    for (const m of state.mcps.slice(0, 4)) p([span("  · " + clipPlain(m.label, Math.max(6, width - 4)), "muted", "obs")]);
+  }
   p([]);
   p([span("/models", "accent", "obs"), span(" pick model", "faint", "obs")]);
   p([span("/swarm", "accent", "obs"), span(" fan out agents", "faint", "obs")]);
@@ -2685,7 +3738,7 @@ function buildBoardLines(width) {
       const working = ln.phase === "tool";
       lines.push([
         span("  " + ln.id + " ", "accent", "obs", "b"),
-        span(ln.slot.label.padEnd(9), "bone", "obs", "b"),
+        span(slotDisplay(ln.slotIdx).padEnd(9), "bone", "obs", "b"),
         span(working ? "◌ working " : "◌ thinking ", working ? "accent" : "warn", "obs"),
         span("· " + ln.tools + " tools · " + fmtDur(Date.now() - ln.started), "muted", "obs"),
       ]);
@@ -2750,7 +3803,7 @@ function buildTopBarSpans(cols) {
   left.push(span(" MORGUE ", "white", "accent", "b"));
   if (cols >= 104) {
     left.push(span(" " + TAGLINE + " ", "muted", "obs2"));
-    left.push(span("│", "faint", "obs2"));
+    left.push(span(" · ", "faint", "obs2"));
   }
   left.push(span(" " + clipPlain(path.basename(state.cwd) || state.cwd, 22), "bone", "obs2"));
   if (state.git.repo) {
@@ -2759,6 +3812,7 @@ function buildTopBarSpans(cols) {
     if (state.git.dirty) left.push(span(" *" + state.git.dirty, "warn", "obs2", "b"));
   }
   if (activeMode().id === "plan") left.push(span("  PLAN", "accent", "obs2", "b"));
+  if (state.tabs.length > 1) left.push(span("  tab " + (state.activeTab + 1) + "/" + state.tabs.length, "accent", "obs2", "b"));
   const right = [];
   right.push(span((state.sessionTitle ? clipPlain(sanitize(state.sessionTitle), 30) : (state.sessionID ? shortId(state.sessionID, 14) : "fresh slab")) + " ", "muted", "obs2"));
   right.push(span(" " + fmtClock(new Date()) + " ", "bone", "obs2", "b"));
@@ -2782,9 +3836,10 @@ function buildFooterSpans(cols) {
   left.push(span(" ▰ ", "accent", "obs2", "b"));
   left.push(span(busy ? " " + ["⠋","⠙","⠹","⠸","⠼","⠴","⠦","⠧","⠇","⠏"][state.spinner % 10] + " streaming " + fmtDur(Date.now() - state.startedAt) : " ready", busy ? "accent" : "bone", "obs2", "b"));
   left.push(span("  ·  slot ", "faint", "obs2"));
-  left.push(span(activeSlot().label, "accent", "obs2", "b"));
+  left.push(span(activeSlotDisplay(), "accent", "obs2", "b"));
   left.push(span("  ·  " + activeMode().label, "muted", "obs2", "b"));
   if (state.queue.length) left.push(span("  ·  queue " + state.queue.length, "warn", "obs2", "b"));
+  if (state.goal) left.push(span("  ·  ◎ " + (state.goal.status || "active"), state.goal.status === "paused" ? "warn" : "accent", "obs2", "b"));
   if (state.checkpoint && !busy && cols >= 100) left.push(span("  ·  ckpt " + new Date(state.checkpoint.ts).toLocaleTimeString(), "faint", "obs2"));
   if (state.statusNote && Date.now() < state.statusNoteUntil) {
     left.push(span("  ·  ", "faint", "obs2"));
@@ -2857,7 +3912,7 @@ function drawComposer(g, cols, y, vis, maxLines) {
   if (cols < 58) { hintL = "Enter send · Alt+Enter"; }
   drawPanel(g, 0, y, cols, boxH, {
     title: "PROMPT",
-    right: activeSlot().label + (state.lanes.length ? " +" + state.lanes.length + " swarm" : "") + " · " + activeMode().label + (state.busy ? " · streaming" : state.runningShells ? " · shell" : ""),
+    right: activeSlotDisplay() + (state.lanes.length ? " +" + state.lanes.length + " swarm" : "") + " · " + activeMode().label + (state.busy ? " · streaming" : state.runningShells ? " · shell" : ""),
     bottomLeft: hintL,
     bottomRight: hintR,
     accent: state.busy,
@@ -2984,6 +4039,45 @@ function renderOverlay(g, cols, rows) {
   g.fill(0, 1, cols, Math.max(0, rows - 2), T.s("dim", "obs"));
   if (ov.kind === "pager") return drawPagerOverlay(g, cols, rows, ov);
   if (ov.kind === "picker") return drawPickerOverlay(g, cols, rows, ov);
+  if (ov.kind === "input") {
+    const w = Math.min(cols - 6, 82);
+    const innerW = w - 2;
+    const h = 9;
+    const x = Math.floor((cols - w) / 2);
+    const y = Math.max(1, Math.floor((rows - h) / 2));
+    drawPanel(g, x, y, w, h, {
+      title: ov.title,
+      right: "input",
+      bottomLeft: "Enter confirm · Esc cancel · ←/→ move",
+      accent: true,
+    });
+    if (ov.subtitle) {
+      for (let i = 0; i < 2; i++) {
+        const part = wrapPlain(ov.subtitle, innerW - 4)[i];
+        if (part) g.put(x + 2, y + 1 + i, clipPlain(part, innerW - 4), T.s("muted", "obs", "i"), innerW - 4);
+      }
+    }
+    const inputY = y + 4;
+    g.fill(x + 1, inputY, innerW, 1, T.s("dim", "obs2"));
+    const cps = cpArr(ov.value);
+    let cur = Math.max(0, Math.min(ov.cursor, cps.length));
+    const avail = Math.max(4, innerW - 4);
+    let start = 0;
+    let before = cps.slice(0, cur).join("");
+    while (strWidth(before) > avail - 1 && start < cur) {
+      start++;
+      before = cps.slice(start, cur).join("");
+    }
+    const shown = cps.slice(start).join("");
+    const upTo = cps.slice(start, cur).join("");
+    const cx = x + 2 + strWidth(upTo);
+    g.put(x + 2, inputY, clipPlain(shown, avail, ""), T.s("bone", "obs2"), avail);
+    if (cx < x + 2 + avail) {
+      const ch = cps[cur] != null ? cps[cur] : " ";
+      g.put(cx, inputY, ch, T.s("obs", "bone", "b"), 1);
+    }
+    return;
+  }
   if (ov.kind === "confirm") {
     const w = Math.min(cols - 6, 74);
     const innerW = w - 2;
@@ -3051,7 +4145,7 @@ function drawSidebar(g, x, y, w, h, lines) {
 }
 
 function render() {
-  if (flushing) return;
+  if (flushing || state.suspended) return;
   flushing = true;
   try {
     const cols = Math.max(20, process.stdout.columns || 100);
@@ -3097,9 +4191,15 @@ function render() {
     // main panel
     const innerX = mainX + 1, innerY = 2;
     const innerW = mainW - 2, innerH = Math.max(1, workspaceH - 2);
-    const bodyLines = state.view === "board" ? buildBoardLines(innerW) : buildTranscriptLines(innerW);
+    const offsets = state.view === "transcript" ? new Map() : null;
+    const bodyLines = state.view === "board" ? buildBoardLines(innerW) : buildTranscriptLines(innerW, offsets);
     const maxScroll = Math.max(0, bodyLines.length - innerH);
     state.scroll = Math.max(0, Math.min(state.scroll, maxScroll));
+    if (state.jumpItem && offsets && offsets.has(state.jumpItem)) {
+      const off = offsets.get(state.jumpItem);
+      state.scroll = Math.max(0, Math.min(maxScroll, bodyLines.length - innerH - Math.max(0, off - 1)));
+      state.jumpItem = null;
+    }
     const end = bodyLines.length - state.scroll;
     const start = Math.max(0, end - innerH);
     const shown = bodyLines.slice(start, end);
@@ -3178,11 +4278,12 @@ function helpScreen() {
   return [
     "MORGUE — " + TAGLINE,
     "",
-    "Usage: m [--slot scribe|oracle|senate|muse|courier] [--theme blood|crimson|ember|paper] [prompt]",
+    "Usage: m [--slot 1|2|3|4|5] [--theme blood|crimson|ember|paper] [prompt]",
     "",
-    "Hybrid terminal client: command palette, slash commands, session resume,",
-    "plan/build modes, Swarm Board, git diff viewer, checkpoints, local shell",
-    "approval, file mentions and queued follow-ups.",
+    "Hybrid terminal client: command palette, full slash command set, session",
+    "tabs and side threads, goals, timeline/find, plan/build modes, Swarm Board,",
+    "git diff viewer, worktrees, checkpoints/undo/redo, local shell approval,",
+    "skills, MCP/plugins, stats, settings, file mentions and queued follow-ups.",
     "",
     "Commands:",
     COMMANDS.map((c) => "  /" + c.name + (c.args ? " " + c.args : "").padEnd(24 - c.name.length) + "  " + c.desc).join("\n"),
@@ -3205,11 +4306,14 @@ function main() {
   for (let i = 0; i < args.length; i++) {
     const a = args[i];
     if (a === "--slot" && args[i + 1]) {
-      const idx = SLOTS.findIndex((s) => s.id === args[i + 1].toLowerCase());
+      const n = parseInt(args[i + 1], 10);
+      const idx = Number.isInteger(n) && n >= 1 && n <= SLOTS.length ? n - 1 : SLOTS.findIndex((s) => s.id === args[i + 1].toLowerCase());
       if (idx >= 0) state.slotIdx = idx;
       i++;
     } else if (a.startsWith("--slot=")) {
-      const idx = SLOTS.findIndex((s) => s.id === a.slice(7).toLowerCase());
+      const raw = a.slice(7);
+      const n = parseInt(raw, 10);
+      const idx = Number.isInteger(n) && n >= 1 && n <= SLOTS.length ? n - 1 : SLOTS.findIndex((s) => s.id === raw.toLowerCase());
       if (idx >= 0) state.slotIdx = idx;
     } else if (a === "--theme" && args[i + 1]) {
       const idx = THEME_ORDER.indexOf(args[i + 1].toLowerCase());
@@ -3255,7 +4359,9 @@ function main() {
   });
 
   refreshGit(true);
-  try { const cps = listCheckpoints(); if (cps[0]) state.checkpoint = cps[0]; } catch {}
+  if (!state.recentDirs.includes(state.cwd)) state.recentDirs = [state.cwd, ...state.recentDirs].slice(0, 12);
+  try { const cps = listCheckpoints(); if (cps[0]) state.checkpoint = cps[0]; state.undoStack = cps.slice().reverse(); } catch {}
+  refreshMcps();
   // initial paint
   invalidate();
   setTimeout(() => { try { render(); } catch (err) { logRenderError(err); } }, 0);
