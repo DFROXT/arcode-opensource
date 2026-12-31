@@ -735,11 +735,10 @@ export function startGithubUpdater(win = null) {
     if (payload && typeof payload.version === 'string' && payload.version !== entry.version) {
       return { ok: false, message: 'Update version changed; check again' }
     }
-    try {
-      return await install()
-    } catch (err) {
-      return { ok: false, message: err && err.message ? err.message : String(err) }
-    }
+    // Validation only: the renderer calls installUpdate() right after this
+    // resolves ok, so running install() here too would launch the installer
+    // twice and could quit the app before the second reply lands.
+    return { ok: true, version: entry.version }
   })
   handle('arcode:update-open-release', async () => {
     const url = (ready && ready.page) || RELEASE_PAGE

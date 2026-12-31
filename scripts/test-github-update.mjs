@@ -85,6 +85,23 @@ check('toolbar renders static update button', toolbar.includes('id="ui-btn-updat
 check('toolbar has no animated rainbow update css', !/pride-stripes|pride-glow|pride-shine/.test(toolbar))
 check('toolbar wires update flow', toolbar.includes('checkForUpdate') && toolbar.includes('installUpdate') && toolbar.includes('onUpdateReady'))
 check('toolbar uses preload arcode namespace', toolbar.includes('window.electron.arcode') && !/window\.electron\.(checkForUpdate|installUpdate|updateStatus|onUpdateReady|onUpdateProgress)/.test(toolbar))
+check('preload exposes checkForUpdates alias for the version pill', preload.includes('checkForUpdates:t=>e.ipcRenderer.invoke(`arcode:update-check`'))
+check('confirm handler validates only so install runs once', (() => {
+  const start = updater.indexOf("handle('arcode:update-confirm'")
+  const end = updater.indexOf("handle('arcode:update-open-release'")
+  if (start < 0 || end < 0) return false
+  const body = updater.slice(start, end)
+  return body.includes('return { ok: true, version: entry.version }') && !/\bawait install\(\)/.test(body)
+})())
+const updateCore = read('src/desktop/out/main/arcode-update-core.js')
+check('windows updater uses valid Inno force-close flag', updateCore.includes('/FORCECLOSEAPPLICATIONS') && !updateCore.includes("'/FORCEAPPLICATIONS'"))
+
+// Startup splash is off: no overlay, no splash markup, no wordmark animation.
+const rendererJs = read('src/desktop/out/renderer/assets/main-CfpkwrXc.js')
+const rendererCss = read('src/desktop/out/renderer/assets/main-DDjVURoH.css')
+check('startup overlay never renders', rendererJs.includes('function o2n(e){return!1}') && rendererJs.includes('function h2n(e){return null}'))
+check('startup splash has no wordmark draw animation', !rendererJs.includes('first-launch-wordmark-draw') && !rendererCss.includes('first-launch-wordmark-draw') && !rendererCss.includes('first-launch-splash'))
+check('boot skips the fade wait', rendererJs.includes('function J0n(e){return Q9({status:`revealed`'))
 
 if (failed) {
   console.error(`GITHUB UPDATE: FAIL (${failed} failed)`)

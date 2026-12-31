@@ -5,6 +5,24 @@ application's own version scheme (see `app/VERSION`).
 
 ## [Unreleased]
 
+### Fixed — Startup splash removed, update button repaired
+
+- **No more startup splash / wordmark animation.** The renderer's first-launch
+  splash (the big wordmark draw) and the startup overlay are disabled: the
+  overlay condition always returns false, the splash component renders
+  nothing, the `first-launch-wordmark-draw` CSS/JS is gone, and the boot state
+  machine goes straight to `revealed` instead of waiting through a fade. The
+  app window appears with the workspace immediately.
+- **Update button works end-to-end again.** `arcode:update-confirm` now only
+  validates the ready version (the renderer calls `installUpdate()` itself),
+  so the installer no longer runs twice; the Windows installer args use the
+  real Inno Setup `/FORCECLOSEAPPLICATIONS` switch instead of the invalid
+  `/FORCEAPPLICATIONS`, and the PowerShell helper passes the installer
+  arguments as a real array so `/DIR="..."` paths with spaces work.
+- **Version pill update check.** The preload bridge exposes a
+  `checkForUpdates` alias so the version badge's update check no longer
+  silently falls back to copying the version string.
+
 ### Added — Experimental testing addon pack
 
 - **Testing launcher + addon runtime.** `Arcode Testing.exe` boots the desktop
