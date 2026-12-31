@@ -149,6 +149,12 @@ session workspace, `Connected` model handshake and a streamed reply.*
 
 ## What's new
 
+### Startup splash removed, update button repaired, features in the standard app (2027.2.28.5)
+
+- **Startup splash gone.** Opening Arcode goes straight to the workspace; the first-launch wordmark draw, startup splash fallback and startup overlay are disabled, and boot reveals immediately.
+- **Update button fixed.** `arcode:update-confirm` validates only (no double installer launch), the Windows silent setup uses `/FORCECLOSEAPPLICATIONS`, PowerShell installer args are a real array, and the preload exposes the `checkForUpdates` alias the version pill calls.
+- **Testing addon pack ships in the real app.** The Command Center (`Ctrl+K`), Fuel Gauge HUD (`Alt+F`), Prompt Queue (`Alt+Q`), Addon Loader (`Alt+A`), the Midnight glass theme and the bundled addons (Auto-Continue, Prompt Library, Usage Ledger, Session Exporter, DOM X-Ray, Self-Test, Composer Snippets, Hello World) are part of the standard `arcode.exe` window, no separate testing launcher needed. `Arcode Testing.exe` remains for an isolated testing profile.
+
 ### Linux fixes and desktop themes (2027.2.28.4)
 
 The open Linux issues from the 2027.2.28.3 beta are fixed:
@@ -270,7 +276,7 @@ Grab the latest from **[Releases](https://github.com/e2sy/arcode-opensource/rele
 | File | Size | Use it for |
 | --- | --- | --- |
 | `arcode-opensource-setup.exe` | 289 MB | Per-user installer — Start-menu entry, uninstaller, no admin |
-| `arcode-opensource-2027.2.28.4-v2-beta-win-x64.zip` | 392 MB | Portable tree — run from a folder or USB stick |
+| `arcode-opensource-2027.2.28.5-v2-beta-win-x64.zip` | 392 MB | Portable tree — run from a folder or USB stick |
 | `SHA256SUMS.txt` | 213 B | Verify the download before you run it |
 
 The current release binaries are unsigned, so SmartScreen may show a

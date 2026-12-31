@@ -5,6 +5,8 @@ application's own version scheme (see `app/VERSION`).
 
 ## [Unreleased]
 
+## [2027.2.28.5-v2-beta] - 2026-12-31
+
 ### Fixed — Startup splash removed, update button repaired
 
 - **No more startup splash / wordmark animation.** The renderer's first-launch
