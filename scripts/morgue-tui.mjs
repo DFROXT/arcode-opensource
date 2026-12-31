@@ -236,7 +236,22 @@ function engineBin() {
 function engineEnv() {
   const env = { ...process.env };
   for (const k of ["HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy"]) {
-    if (/^socks/i.test(env[k] || "")) delete env[k];
+    const v = String(env[k] || "");
+    if (/^socks/i.test(v)) {
+      // WARP local proxy speaks HTTP on 40000; socks5h fails with engine fetch.
+      if (/127\.0\.0\.1:40000|localhost:40000/.test(v)) env[k] = "http://127.0.0.1:40000";
+      else delete env[k];
+    }
+  }
+  // Prefer a local WARP HTTP proxy when present and no explicit HTTP proxy is set.
+  if (!env.HTTPS_PROXY && !env.https_proxy && !env.HTTP_PROXY && !env.http_proxy && !env.ALL_PROXY && !env.all_proxy) {
+    try {
+      const r = spawnSync("ss", ["-ltnH"], { encoding: "utf8", timeout: 800 });
+      if ((r.stdout || "").includes(":40000")) {
+        env.HTTPS_PROXY = "http://127.0.0.1:40000";
+        env.HTTP_PROXY = "http://127.0.0.1:40000";
+      }
+    } catch {}
   }
   if (!env.NO_PROXY && !env.no_proxy) { env.NO_PROXY = "127.0.0.1,localhost,::1"; }
   return env;
