@@ -1,8 +1,13 @@
 #!/usr/bin/env node
-// MORGUE TUI — Blood-inspired obsidian / bone / blood terminal client.
+// MORGUE TUI 2.0 — where dead code wakes up.
 //
-// Talks to the bundled OpenCode engine through `opencode-cli run --format json`.
-// The renderer only ever sees capability slots; real identities stay internal.
+// Hybrid terminal client: Swarm Board + plan/edit modes + checkpoints from
+// Antigravity CLI; approvals, @file / !shell / queue / compact workflow from
+// Codex CLI; command palette, session picker, capability slots, slash menu and
+// diff viewer from OpenCode TUI — all dressed in obsidian / bone / blood.
+//
+// The renderer only ever sees capability slots. Real model identities stay
+// sealed inside the engine invocation and never touch the UI.
 import { spawn, spawnSync } from "node:child_process";
 import process from "node:process";
 import fs from "node:fs";
@@ -11,44 +16,211 @@ import os from "node:os";
 
 const ESC = "\x1b[";
 const RESET = ESC + "0m";
+const VERSION = "2.0.0";
+const BRAND = "MORGUE";
+const TAGLINE = "where dead code wakes up";
 
-// 24-bit palette — obsidian #090909 / bone #F4F2EE / blood #DC1F3A
-const C = {
-  obs: ESC + "48;2;9;9;9m",
-  obs2: ESC + "48;2;17;17;16m",
-  obs3: ESC + "48;2;24;24;22m",
-  bone: ESC + "38;2;244;242;238m",
-  boneBg: ESC + "48;2;244;242;238m" + ESC + "38;2;9;9;9m",
-  dim: ESC + "38;2;201;197;189m",
-  muted: ESC + "38;2;140;136;127m",
-  faint: ESC + "38;2;92;88;81m",
-  blood: ESC + "38;2;220;31;58m",
-  bloodBg: ESC + "48;2;220;31;58m" + ESC + "38;2;255;255;255m",
-  white: ESC + "38;2;255;255;255m",
-  bold: ESC + "1m",
-  off: ESC + "22m",
-};
-
+// --------------------------------------------------------------- slots/models ---
+// Mapping is transport-only. Never render `model` anywhere in the UI.
 const SLOTS = [
-  { id: "scribe", label: "SCRIBE", capability: "Fast drafting", tagline: "Cut the first pass", model: "opencode/big-pickle" },
-  { id: "oracle", label: "ORACLE", capability: "Deep reasoning", tagline: "Interrogate the hard cases", model: "opencode/deepseek-v4.1-flash-free" },
-  { id: "senate", label: "SENATE", capability: "Long context", tagline: "Hold the whole file", model: "opencode/crux-alpha-free" },
-  { id: "muse", label: "MUSE", capability: "Vision + creative", tagline: "See what is missing", model: "opencode/nemotron-3.5-super-vl-free" },
-  { id: "courier", label: "COURIER", capability: "Quick replies", tagline: "Short rope, tight turn", model: "opencode/mimo-v2.6-flash-free" },
+  { id: "scribe",  label: "SCRIBE",  cap: "Fast drafting",     tag: "Cut the first pass",       model: "opencode/big-pickle" },
+  { id: "oracle",  label: "ORACLE",  cap: "Deep reasoning",    tag: "Interrogate hard cases",    model: "opencode/deepseek-v4.1-flash-free" },
+  { id: "senate",  label: "SENATE",  cap: "Long context",      tag: "Hold the whole file",       model: "opencode/crux-alpha-free" },
+  { id: "muse",    label: "MUSE",    cap: "Vision + creative", tag: "See what is missing",       model: "opencode/nemotron-3.5-super-vl-free" },
+  { id: "courier", label: "COURIER", cap: "Quick replies",     tag: "Short rope, tight turn",    model: "opencode/mimo-v2.6-flash-free" },
 ];
 
-// ------------------------------------------------------------------ engine ---
+const MODES = [
+  { id: "build", label: "BUILD", cap: "Edit + run", desc: "Full hands: edit files, run tools, ship." },
+  { id: "plan",  label: "PLAN",  cap: "Read-only",  desc: "Scout first, no edits, hand back a plan." },
+];
+
+const SEALED = /(?:opencode\/)?(?:big-pickle|deepseek-v4\.1-flash-free|crux-alpha-free|nemotron-3\.5-super-vl-free|mimo-v2\.6-flash-free)/gi;
+function sanitize(s) {
+  return String(s == null ? "" : s).replace(SEALED, "[sealed]");
+}
+
+// ------------------------------------------------------------------- themes ---
+const THEMES = {
+  blood: {
+    label: "BLOOD",
+    obs: [9, 9, 9], obs2: [16, 16, 15], obs3: [25, 24, 23], line: [58, 54, 52],
+    bone: [244, 242, 238], dim: [201, 197, 189], muted: [140, 136, 127], faint: [88, 84, 78],
+    accent: [220, 31, 58], accentDeep: [122, 14, 31], white: [255, 255, 255],
+    ok: [132, 164, 132], warn: [214, 158, 84],
+  },
+  crimson: {
+    label: "CRIMSON",
+    obs: [11, 6, 8], obs2: [20, 12, 14], obs3: [32, 18, 22], line: [70, 46, 52],
+    bone: [247, 241, 240], dim: [207, 193, 193], muted: [150, 132, 136], faint: [96, 78, 84],
+    accent: [246, 48, 82], accentDeep: [146, 20, 44], white: [255, 255, 255],
+    ok: [142, 168, 140], warn: [218, 162, 92],
+  },
+  ember: {
+    label: "EMBER",
+    obs: [10, 9, 7], obs2: [19, 16, 12], obs3: [31, 25, 18], line: [68, 57, 44],
+    bone: [247, 243, 234], dim: [207, 199, 184], muted: [152, 140, 122], faint: [98, 88, 75],
+    accent: [225, 86, 38], accentDeep: [132, 44, 18], white: [255, 255, 255],
+    ok: [146, 166, 128], warn: [222, 170, 88],
+  },
+  paper: {
+    label: "PAPER",
+    obs: [244, 242, 238], obs2: [232, 229, 222], obs3: [218, 214, 205], line: [148, 141, 130],
+    bone: [18, 17, 16], dim: [55, 52, 48], muted: [104, 99, 91], faint: [148, 142, 132],
+    accent: [196, 20, 48], accentDeep: [240, 210, 214], white: [255, 255, 255],
+    ok: [70, 112, 72], warn: [150, 98, 28],
+  },
+};
+const THEME_ORDER = ["blood", "crimson", "ember", "paper"];
+
+function buildTheme(def) {
+  const cache = new Map();
+  const rgb = (c) => c.map((n) => Math.max(0, Math.min(255, n))).join(";");
+  const style = (fg, bg, attr) => {
+    const key = String(fg) + "|" + String(bg) + "|" + (attr || "");
+    let v = cache.get(key);
+    if (v) return v;
+    let codes = "0";
+    if (fg != null) codes += ";38;2;" + rgb(def[fg] || def.bone);
+    if (bg != null) codes += ";48;2;" + rgb(def[bg] || def.obs);
+    if (attr) {
+      for (const a of String(attr)) {
+        if (a === "b") codes += ";1";
+        else if (a === "d") codes += ";2";
+        else if (a === "i") codes += ";3";
+        else if (a === "u") codes += ";4";
+        else if (a === "r") codes += ";7";
+      }
+    }
+    v = ESC + codes + "m";
+    cache.set(key, v);
+    return v;
+  };
+  return { ...def, label: def.label, s: style, raw: def };
+}
+
+// -------------------------------------------------------------------- utils ---
+const cpArr = (s) => Array.from(String(s == null ? "" : s));
+function charWidth(ch) {
+  const c = ch.codePointAt(0);
+  if (c === 0) return 0;
+  if (c < 32 || (c >= 0x7f && c < 0xa0)) return 0;
+  if (c >= 0x300 && c <= 0x36f) return 0;
+  if ((c >= 0x1100 && c <= 0x115f) || (c >= 0x2e80 && c <= 0xa4cf) ||
+      (c >= 0xac00 && c <= 0xd7a3) || (c >= 0xf900 && c <= 0xfaff) ||
+      (c >= 0xfe30 && c <= 0xfe6f) || (c >= 0xff00 && c <= 0xff60) ||
+      (c >= 0xffe0 && c <= 0xffe6) || (c >= 0x1f300 && c <= 0x1faff) ||
+      (c >= 0x20000 && c <= 0x3fffd)) return 2;
+  return 1;
+}
+function strWidth(s) {
+  let w = 0;
+  for (const ch of String(s == null ? "" : s)) w += charWidth(ch);
+  return w;
+}
+function clipPlain(s, w, ell) {
+  const e = ell == null ? "…" : ell;
+  if (w <= 0) return "";
+  const cps = cpArr(s);
+  let out = "", used = 0;
+  for (const ch of cps) {
+    const cw = charWidth(ch);
+    if (used + cw > w) break;
+    out += ch; used += cw;
+  }
+  if (used < strWidth(s) && strWidth(e) <= w) {
+    const target = w - strWidth(e);
+    let acc = "", u = 0;
+    for (const ch of cps) {
+      const cw = charWidth(ch);
+      if (u + cw > target) break;
+      acc += ch; u += cw;
+    }
+    out = acc + e;
+  }
+  return out;
+}
+function padPlain(s, w) {
+  const t = clipPlain(s, w);
+  return t + " ".repeat(Math.max(0, w - strWidth(t)));
+}
+function wrapPlain(text, width) {
+  const w = Math.max(4, width);
+  const out = [];
+  for (const raw of String(text == null ? "" : text).replace(/\r/g, "").replace(/\t/g, "  ").split("\n")) {
+    if (!raw) { out.push(""); continue; }
+    const tokens = raw.split(/(\s+)/);
+    let line = "", lw = 0;
+    for (const tok of tokens) {
+      if (!tok) continue;
+      if (/^\s+$/.test(tok)) {
+        if (lw === 0) continue;
+        if (lw + 1 > w) { out.push(line); line = ""; lw = 0; continue; }
+        line += " "; lw += 1;
+        continue;
+      }
+      const tw = strWidth(tok);
+      if (lw + tw > w && lw > 0) { out.push(line); line = ""; lw = 0; }
+      if (tw > w) {
+        for (const ch of tok) {
+          const cw = charWidth(ch) || 1;
+          if (lw + cw > w) { out.push(line); line = ""; lw = 0; }
+          line += ch; lw += cw;
+        }
+      } else {
+        line += tok; lw += tw;
+      }
+    }
+    out.push(line);
+  }
+  return out;
+}
+function fmtClock(d) {
+  const t = d || new Date();
+  return [t.getHours(), t.getMinutes(), t.getSeconds()].map((n) => String(n).padStart(2, "0")).join(":");
+}
+function fmtDur(ms) {
+  if (ms < 1000) return Math.round(ms) + "ms";
+  if (ms < 60000) return (ms / 1000).toFixed(1) + "s";
+  return Math.floor(ms / 60000) + "m" + String(Math.floor((ms % 60000) / 1000)).padStart(2, "0") + "s";
+}
+function shortId(id, n) { return id ? String(id).slice(0, n || 12) : ""; }
+function stripAnsi(s) { return String(s == null ? "" : s).replace(/\x1b\[[0-9;?]*[A-Za-z]/g, ""); }
+
+// -------------------------------------------------------------------- paths ---
+const STATE_DIR = process.env.MORGUE_STATE_DIR || path.join(process.env.XDG_STATE_HOME || path.join(os.homedir(), ".local/state"), "morgue");
+const STATE_FILE = path.join(STATE_DIR, "state.json");
+const CKPT_ROOT = path.join(STATE_DIR, "checkpoints");
+
+function loadPrefs() {
+  try {
+    const j = JSON.parse(fs.readFileSync(STATE_FILE, "utf8"));
+    return j && typeof j === "object" ? j : {};
+  } catch { return {}; }
+}
+function savePrefs() {
+  try {
+    fs.mkdirSync(STATE_DIR, { recursive: true });
+    const data = {
+      theme: THEME_ORDER[state.themeIdx] || "blood",
+      slot: SLOTS[state.slotIdx] ? SLOTS[state.slotIdx].id : "oracle",
+      mode: MODES[state.modeIdx] ? MODES[state.modeIdx].id : "build",
+      showThinking: !!state.showThinking,
+      alwaysAllowShell: !!state.alwaysAllowShell,
+      history: state.history.slice(-300),
+    };
+    fs.writeFileSync(STATE_FILE, JSON.stringify(data, null, 2));
+  } catch {}
+}
 function engineBin() {
   if (process.env.MORGUE_ENGINE && fs.existsSync(process.env.MORGUE_ENGINE)) return process.env.MORGUE_ENGINE;
-  const candidates = [
+  const cands = [
     "/usr/local/lib/arcode/desktop-pkg/resources/opencode-cli",
     path.join(os.homedir(), ".local/lib/arcode/desktop-pkg/resources/opencode-cli"),
     path.join(process.cwd(), "build/linux/arcode/desktop-pkg/resources/opencode-cli"),
     path.join(os.homedir(), ".local/share/morgue-src/build/linux/arcode/desktop-pkg/resources/opencode-cli"),
   ];
-  for (const c of candidates) {
-    try { if (fs.existsSync(c)) return c; } catch {}
-  }
+  for (const c of cands) { try { if (fs.existsSync(c)) return c; } catch {} }
   try {
     const r = spawnSync("which", ["opencode"], { encoding: "utf8" });
     const p = (r.stdout || "").trim();
@@ -56,367 +228,1001 @@ function engineBin() {
   } catch {}
   return null;
 }
+function engineEnv() {
+  const env = { ...process.env };
+  for (const k of ["HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy"]) {
+    if (/^socks/i.test(env[k] || "")) delete env[k];
+  }
+  if (!env.NO_PROXY && !env.no_proxy) { env.NO_PROXY = "127.0.0.1,localhost,::1"; }
+  return env;
+}
+function git(args, timeout) {
+  try {
+    const r = spawnSync("git", args, { cwd: state.cwd, encoding: "utf8", timeout: timeout || 2500, maxBuffer: 8 * 1024 * 1024 });
+    return { ok: r.status === 0, out: r.stdout || "", err: r.stderr || "" };
+  } catch { return { ok: false, out: "", err: "" }; }
+}
 
-// ------------------------------------------------------------------- state ---
+// -------------------------------------------------------------------- state ---
+const prefs = loadPrefs();
+function prefsIndex(list, id, fallback) {
+  const i = list.findIndex((x) => (x.id || x) === id);
+  return i >= 0 ? i : fallback;
+}
 const state = {
-  input: "",
-  cursor: 0,
-  history: [],
-  histIdx: -1,
-  messages: [], // { role, text, live? }
-  slotIdx: 1,
-  sessionID: null,
-  busy: false,
-  phase: "idle",
-  spinner: 0,
-  spinnerTimer: null,
-  elapsedTimer: null,
-  startedAt: 0,
-  scroll: 0,
-  dirty: true,
-  pulse: 0,
-  pulseTimer: null,
-  child: null,
   cwd: process.cwd(),
+  cols: 100, rows: 32,
+  themeIdx: Math.max(0, THEME_ORDER.indexOf(prefs.theme || "blood")),
+  slotIdx: prefsIndex(SLOTS, prefs.slot, 1),
+  modeIdx: prefsIndex(MODES, prefs.mode, 0),
+  showThinking: !!prefs.showThinking,
+  alwaysAllowShell: !!prefs.alwaysAllowShell,
+  view: "transcript",
+  items: [],
+  blocks: new Map(),
+  input: "", cursor: 0,
+  history: Array.isArray(prefs.history) ? prefs.history.filter((x) => typeof x === "string").slice(-300) : [],
+  histIdx: -1, histDraft: "",
+  queue: [],
+  busy: false, child: null, cancelRequested: false,
+  startedAt: 0, finishedAt: 0, phase: "idle", spinner: 0,
+  scroll: 0, overlay: null,
+  popup: null, menuIdx: 0, menuSig: "", dismissSig: "",
+  prefix: null, prefixTimer: null,
+  dirty: true, lastRender: 0,
+  runningShells: 0,
+  sessionID: null, sessionTitle: "",
+  checkpoint: null,
+  git: { repo: false, branch: "", dirty: 0, at: 0 },
+  files: null,
+  sessions: null,
+  statusNote: "", statusNoteUntil: 0,
+  exitArmed: 0,
+  turns: 0, toolCount: 0,
+  lastResponse: "",
+  lastCursorVisible: true,
+  gen: 0,
 };
+let T = buildTheme(THEMES[THEME_ORDER[state.themeIdx]] || THEMES.blood);
 
+function themeCycle(dir) {
+  state.themeIdx = (state.themeIdx + (dir || 1) + THEME_ORDER.length) % THEME_ORDER.length;
+  T = buildTheme(THEMES[THEME_ORDER[state.themeIdx]]);
+  savePrefs();
+  invalidate();
+}
+function note(text, ms) {
+  state.statusNote = String(text);
+  state.statusNoteUntil = Date.now() + (ms || 3500);
+  invalidate();
+}
 function invalidate() { state.dirty = true; }
 
-// ------------------------------------------------------------- text helpers ---
-function stripAnsi(s) { return String(s).replace(/\x1b\[[0-9;]*m/g, ""); }
-function visible(s) { return [...stripAnsi(s)].length; }
-function chars(s) { return [...stripAnsi(s)]; }
-function padEnd(s, w) {
-  const len = visible(s);
-  return len >= w ? clip(s, w) : s + " ".repeat(w - len);
+function activeSlot() { return SLOTS[state.slotIdx] || SLOTS[0]; }
+function activeMode() { return MODES[state.modeIdx] || MODES[0]; }
+
+// ---------------------------------------------------------------- commands ---
+const COMMANDS = [
+  { name: "help",        args: "",              desc: "Command reference + keymap" },
+  { name: "status",      args: "",              desc: "Session, repo and slab status" },
+  { name: "slots",       args: "",              desc: "List the five capability slots" },
+  { name: "model",       args: "[slot]",        desc: "Switch capability slot" },
+  { name: "mode",        args: "[build|plan]",  desc: "Switch agent mode" },
+  { name: "sessions",    args: "",              desc: "Browse and resume past sessions" },
+  { name: "new",         args: "",              desc: "Start a fresh session" },
+  { name: "clear",       args: "",              desc: "Clear the transcript" },
+  { name: "board",       args: "",              desc: "Toggle the Swarm Board view" },
+  { name: "diff",        args: "",              desc: "Open git diff viewer" },
+  { name: "review",      args: "",              desc: "Ask the slab to review working tree" },
+  { name: "init",        args: "",              desc: "Ask the slab to write AGENTS.md" },
+  { name: "plan",        args: "",              desc: "Switch to PLAN mode" },
+  { name: "build",       args: "",              desc: "Switch to BUILD mode" },
+  { name: "checkpoints", args: "",              desc: "List turn checkpoints and restore" },
+  { name: "export",      args: "",              desc: "Export transcript to markdown" },
+  { name: "theme",       args: "[next|blood|crimson|ember|paper]", desc: "Change palette" },
+  { name: "thinking",    args: "",              desc: "Toggle thinking blocks" },
+  { name: "keymap",      args: "",              desc: "Show keyboard shortcuts" },
+  { name: "palette",     args: "",              desc: "Open the command palette" },
+  { name: "quit",        args: "",              desc: "Leave the slab" },
+];
+
+const KEYMAP_LINES = [
+  ["Enter", "send message / run shell (!cmd)"],
+  ["Alt+Enter / Ctrl+J", "insert newline in composer"],
+  ["Esc", "cancel turn / close overlay / clear input"],
+  ["Ctrl+C", "close overlay, else arm+exit; double press quits"],
+  ["Ctrl+D", "exit when composer is empty"],
+  ["Ctrl+P", "command palette"],
+  ["Ctrl+O", "session picker"],
+  ["Ctrl+X then key", "leader chords: m slot · l sessions · n new · d diff · t theme"],
+  ["", "h thinking · b board · u checkpoints · k keymap"],
+  ["Shift+Tab", "cycle mode (BUILD / PLAN)"],
+  ["Tab", "accept completion, else cycle capability slot"],
+  ["Ctrl+T", "cycle palette theme"],
+  ["Ctrl+B", "toggle Swarm Board view"],
+  ["Ctrl+L", "redraw"],
+  ["Ctrl+Z / Ctrl+Y", "not used"],
+  ["Up / Down", "menu navigation · history · composer lines"],
+  ["PgUp / PgDn", "scroll transcript"],
+  ["Home / End / Ctrl+A / Ctrl+E", "composer start / end"],
+  ["Ctrl+W / Ctrl+U / Ctrl+K", "delete word / to start / to end"],
+  ["/", "slash command autocomplete"],
+  ["@", "file mention autocomplete"],
+  ["!", "local shell command (dangerous ones ask approval)"],
+  ["F1", "help overlay"],
+  ["F2 / F3", "transcript view / Swarm Board view"],
+  ["F4", "diff viewer"],
+];
+
+function commandByName(name) { return COMMANDS.find((c) => c.name === name); }
+
+function runCommandLine(raw) {
+  const line = String(raw || "").trim();
+  if (!line.startsWith("/")) return false;
+  const parts = line.slice(1).split(/\s+/);
+  const name = (parts.shift() || "").toLowerCase();
+  const arg = parts.join(" ").trim();
+  const cmd = commandByName(name) || (name === "slot" ? commandByName("model") : null) ||
+              (name === "agent" ? commandByName("mode") : null) ||
+              (name === "resume" ? commandByName("sessions") : null) ||
+              (name === "undo" ? commandByName("checkpoints") : null) ||
+              (name === "exit" ? commandByName("quit") : null) ||
+              (name === "keys" ? commandByName("keymap") : null);
+  if (!cmd) {
+    addItem({ kind: "error", text: "unknown command /" + name + " — try /help or Ctrl+P" });
+    return true;
+  }
+  executeCommand(cmd.name, arg);
+  return true;
 }
-function clip(s, w) {
-  const c = chars(s);
-  return c.length <= w ? s : c.slice(0, Math.max(0, w - 1)).join("") + "…";
-}
-function wrapPlain(text, width) {
-  const w = Math.max(12, width);
-  const out = [];
-  for (const raw of String(text == null ? "" : text).replace(/\r/g, "").replace(/\t/g, "  ").split("\n")) {
-    if (!raw) { out.push(""); continue; }
-    const tokens = raw.split(/(\s+)/);
-    let line = "";
-    let len = 0;
-    for (const tok of tokens) {
-      if (!tok) continue;
-      if (/^\s+$/.test(tok)) {
-        if (len === 0) continue;
-        if (len + tok.length > w) { out.push(line); line = ""; len = 0; continue; }
-        line += " "; len += 1;
-        continue;
-      }
-      if (len + tok.length > w && len > 0) {
-        out.push(line);
-        line = ""; len = 0;
-      }
-      if (tok.length > w) {
-        for (const ch of tok) {
-          if (len >= w) { out.push(line); line = ""; len = 0; }
-          line += ch; len += 1;
-        }
-      } else {
-        line += tok; len += tok.length;
-      }
+
+function executeCommand(name, arg) {
+  switch (name) {
+    case "quit": return shutdown();
+    case "palette": return openPalette();
+    case "help": return openPager("MORGUE — COMMAND REFERENCE", helpText());
+    case "keymap": return openPager("MORGUE — KEYMAP", keymapText());
+    case "clear":
+      state.items = []; state.blocks.clear(); state.scroll = 0;
+      return invalidate();
+    case "status": return addItem({ kind: "system", text: statusText() });
+    case "slots":
+      return addItem({ kind: "system", text: SLOTS.map((s, i) =>
+        (i === state.slotIdx ? "▸ " : "  ") + s.label.padEnd(9) + " — " + s.cap.padEnd(18) + " · " + s.tag
+      ).join("\n") });
+    case "model": {
+      if (!arg) return openSlotPicker();
+      const idx = SLOTS.findIndex((s) => s.id === arg.toLowerCase() || s.label.toLowerCase() === arg.toLowerCase());
+      if (idx < 0) return addItem({ kind: "error", text: "unknown slot — scribe, oracle, senate, muse, courier" });
+      setSlot(idx);
+      return;
     }
-    out.push(line);
+    case "mode": {
+      if (!arg) return openModePicker();
+      const idx = MODES.findIndex((m) => m.id === arg.toLowerCase() || m.label.toLowerCase() === arg.toLowerCase());
+      if (idx < 0) return addItem({ kind: "error", text: "unknown mode — build, plan" });
+      setMode(idx);
+      return;
+    }
+    case "plan": return setMode(1);
+    case "build": return setMode(0);
+    case "sessions": return openSessionPicker();
+    case "new": return newSession();
+    case "board":
+      state.view = state.view === "board" ? "transcript" : "board";
+      return invalidate();
+    case "diff": return openDiffOverlay();
+    case "thinking":
+      state.showThinking = !state.showThinking;
+      savePrefs(); invalidate();
+      return note("thinking blocks " + (state.showThinking ? "expanded" : "collapsed"));
+    case "theme": {
+      if (!arg) { themeCycle(1); return note("theme → " + T.label); }
+      const idx = THEME_ORDER.indexOf(arg.toLowerCase());
+      if (idx < 0) return addItem({ kind: "error", text: "unknown theme — blood, crimson, ember, paper" });
+      state.themeIdx = idx;
+      T = buildTheme(THEMES[THEME_ORDER[idx]]);
+      savePrefs(); invalidate();
+      return note("theme → " + T.label);
+    }
+    case "checkpoints": return openCheckpointPicker();
+    case "export": return exportTranscript();
+    case "review":
+      return submitPrompt("Review the current working tree changes. Find bugs, risks and missing tests. Be concise and specific.");
+    case "init":
+      return submitPrompt("Analyze this repository and write a concise AGENTS.md at the repo root covering build, test, layout and conventions. Keep it practical.");
+    default:
+      addItem({ kind: "error", text: "command not wired: " + name });
+  }
+}
+
+function helpText() {
+  const cmds = COMMANDS.map((c) => padPlain("/" + c.name + (c.args ? " " + c.args : ""), 30) + c.desc).join("\n");
+  return cmds + "\n\n" + keymapText();
+}
+function keymapText() {
+  return KEYMAP_LINES.map(([k, d]) => padPlain(k, 32) + d).join("\n") +
+    "\n\nTips: type @ to mention a file, !command to run a local shell command,\n" +
+    "and start a line with / for autocomplete. Enter while busy queues a follow-up.";
+}
+function statusText() {
+  const g = state.git;
+  return [
+    "session    " + (state.sessionID ? shortId(state.sessionID, 20) : "fresh (new)"),
+    "title      " + (state.sessionTitle || "untitled"),
+    "slot       " + activeSlot().label + " · " + activeSlot().cap,
+    "mode       " + activeMode().label + " · " + activeMode().cap,
+    "engine     " + (state.busy ? "streaming" : "idle") + " · turns " + state.turns + " · tools " + state.toolCount,
+    "workspace  " + state.cwd,
+    "repo       " + (g.repo ? "on " + g.branch + " · " + g.dirty + " changed" : "not a git worktree"),
+    "theme      " + T.label,
+    "thinking   " + (state.showThinking ? "expanded" : "collapsed"),
+    "queue      " + state.queue.length + " pending",
+  ].join("\n");
+}
+
+// --------------------------------------------------------------- mutations ---
+function setSlot(idx) {
+  state.slotIdx = ((idx % SLOTS.length) + SLOTS.length) % SLOTS.length;
+  savePrefs(); invalidate();
+  const s = activeSlot();
+  note("slot → " + s.label + " · " + s.cap);
+}
+function setMode(idx) {
+  state.modeIdx = ((idx % MODES.length) + MODES.length) % MODES.length;
+  savePrefs(); invalidate();
+  const m = activeMode();
+  note("mode → " + m.label + " · " + m.cap);
+}
+function addItem(item) {
+  if (!item.ts) item.ts = Date.now();
+  state.items.push(item);
+  if (state.items.length > 400) state.items.splice(0, state.items.length - 400);
+  state.scroll = 0;
+  invalidate();
+  return item;
+}
+function newSession() {
+  if (state.busy && state.child) cancelEngine(true);
+  state.gen++;
+  state.sessionID = null;
+  state.sessionTitle = "";
+  state.items = [];
+  state.blocks.clear();
+  state.scroll = 0;
+  state.queue = [];
+  state.turns = 0;
+  state.toolCount = 0;
+  state.lastResponse = "";
+  invalidate();
+  note("new session on the slab");
+}
+
+// ---------------------------------------------------------------- overlays ---
+function openPicker(opts) {
+  const ov = {
+    kind: "picker",
+    title: opts.title || "PICKER",
+    subtitle: opts.subtitle || "",
+    items: (opts.items || []).slice(),
+    idx: Math.max(0, Math.min(opts.idx || 0, Math.max(0, (opts.items || []).length - 1))),
+    query: "",
+    allowFilter: opts.allowFilter !== false,
+    emptyText: opts.emptyText || "nothing here",
+    onPick: opts.onPick,
+  };
+  state.overlay = ov;
+  invalidate();
+}
+function filteredItems(ov) {
+  const q = (ov.query || "").trim().toLowerCase();
+  if (!q) return ov.items;
+  const terms = q.split(/\s+/);
+  return ov.items.filter((it) => {
+    const hay = (String(it.label || "") + " " + String(it.hint || "") + " " + String(it.desc || "")).toLowerCase();
+    return terms.every((t) => hay.includes(t));
+  });
+}
+function pickerMove(ov, delta) {
+  const list = filteredItems(ov);
+  if (!list.length) { ov.idx = 0; return; }
+  ov.idx = ((ov.idx + delta) % list.length + list.length) % list.length;
+  ov.idx = Math.max(0, Math.min(ov.idx, list.length - 1));
+  invalidate();
+}
+function pickerPick(ov) {
+  const list = filteredItems(ov);
+  const it = list[Math.max(0, Math.min(ov.idx, list.length - 1))];
+  if (!it) return;
+  state.overlay = null;
+  if (typeof ov.onPick === "function") ov.onPick(it);
+  invalidate();
+}
+function openConfirm(title, message, onYes) {
+  state.overlay = { kind: "confirm", title, message: String(message || ""), idx: 1, onYes };
+  invalidate();
+}
+function openPager(title, text, opts) {
+  state.overlay = {
+    kind: "pager",
+    title,
+    text: String(text == null ? "" : text),
+    scroll: 0,
+    wrap: !(opts && opts.nowrap),
+  };
+  invalidate();
+}
+function pagerLines(ov, width) {
+  const src = ov.text.replace(/\r/g, "").split("\n");
+  if (!ov.wrap) return src;
+  const out = [];
+  for (const line of src) {
+    if (line === "") { out.push(""); continue; }
+    if (strWidth(line) <= width) { out.push(line); continue; }
+    const parts = wrapPlain(line, Math.max(8, width));
+    for (const p of parts) out.push(p);
   }
   return out;
 }
 
-function termSize() {
-  const cols = Math.max(62, Math.min(process.stdout.columns || 100, 220));
-  const rows = Math.max(18, process.stdout.rows || 32);
-  return { cols, rows };
+function openSlotPicker() {
+  openPicker({
+    title: "CAPABILITY SLOTS",
+    subtitle: "Five faces. Real identities stay sealed.",
+    idx: state.slotIdx,
+    items: SLOTS.map((s, i) => ({
+      label: s.label,
+      hint: i === state.slotIdx ? "● active" : "",
+      desc: s.cap + " — " + s.tag,
+      value: i,
+    })),
+    onPick: (it) => setSlot(it.value),
+  });
+}
+function openModePicker() {
+  openPicker({
+    title: "AGENT MODE",
+    subtitle: "How much of the slab gets power.",
+    idx: state.modeIdx,
+    items: MODES.map((m, i) => ({
+      label: m.label,
+      hint: i === state.modeIdx ? "● active" : "",
+      desc: m.cap + " — " + m.desc,
+      value: i,
+    })),
+    onPick: (it) => setMode(it.value),
+  });
+}
+function openThemePicker() {
+  openPicker({
+    title: "PALETTE",
+    subtitle: "Obsidian, bone, blood — and paper.",
+    idx: state.themeIdx,
+    items: THEME_ORDER.map((id, i) => ({
+      label: THEMES[id].label,
+      hint: i === state.themeIdx ? "● active" : "",
+      desc: id === "paper" ? "light editorial inversion" : id + " palette",
+      value: i,
+    })),
+    onPick: (it) => {
+      state.themeIdx = it.value;
+      T = buildTheme(THEMES[THEME_ORDER[state.themeIdx]]);
+      savePrefs(); invalidate();
+      note("theme → " + T.label);
+    },
+  });
 }
 
-// A tiny row renderer so columns line up with ANSI colors inside.
-function cellRow(text, width, bg) {
-  const t = padEnd(text, width);
-  return (bg || C.obs) + t + RESET;
-}
-
-// ------------------------------------------------------------------ render ---
-function render() {
-  const { cols, rows } = termSize();
-  const sidebarW = cols >= 96 ? 27 : 0;
-  const mainW = cols - sidebarW;
-  const sidebarH = rows;
-
-  // main layout column widths
-  const panelW = mainW - 2;
-  const innerW = Math.max(20, panelW - 2);
-  const headerH = 5;
-  const inputH = 4;
-  const statusH = 1;
-  const transcriptH = Math.max(4, rows - headerH - inputH - statusH);
-
-  const slot = SLOTS[state.slotIdx];
-  const t = new Date();
-  const clock = [t.getHours(), t.getMinutes(), t.getSeconds()].map((n) => String(n).padStart(2, "0")).join(":");
-
-  // ---- build transcript lines (already wrapped, colored) ----
-  const tr = [];
-  const trW = innerW - 4;
-  if (state.messages.length === 0) {
-    tr.push("");
-    tr.push(C.obs + "  " + C.blood + "▰▰" + C.boneBg + " MORGUE " + RESET + C.obs + " " + C.muted + "where dead code wakes up" + RESET);
-    tr.push("");
-    tr.push(C.obs + "  " + C.faint + "────────────────────────────────────────────────────────────" + RESET);
-    tr.push("");
-    tr.push(C.obs + "  " + C.bone + "Slab awake." + C.muted + " Type a message and press Enter." + RESET);
-    tr.push(C.obs + "  " + C.muted + "Five capability slots are wired. Real identities stay sealed." + RESET);
-    tr.push("");
-    tr.push(C.obs + "  " + C.blood + "/slots" + C.obs + "   " + C.faint + "list slots" + C.obs + "    " + C.blood + "/model" + C.obs + "   " + C.faint + "cycle slot" + C.obs + "    " + C.blood + "/new" + C.obs + "   " + C.faint + "reset session" + RESET);
-    tr.push("");
-  }
-  for (const m of state.messages) {
-    if (m.role === "user") {
-      tr.push("");
-      const label = C.obs + "  " + C.bloodBg + C.bold + " YOU " + RESET + C.obs + " " + C.faint + "›".repeat(3) + RESET;
-      tr.push(label);
-      for (const ln of wrapPlain(m.text, trW)) {
-        tr.push(C.obs + "  " + C.blood + "│ " + C.obs + C.bone + ln + RESET);
-      }
-    } else if (m.role === "assistant") {
-      tr.push("");
-      const liveTag = m.live ? C.obs + " " + C.blood + "●" + RESET : "";
-      tr.push(C.obs + "  " + C.boneBg + C.bold + " MORGUE " + RESET + C.obs + " " + C.faint + "──" + C.blood + " response " + C.faint + "──" + liveTag + RESET);
-      const lines = wrapPlain(m.text || "", trW);
-      if (!lines.length) lines.push("");
-      for (const ln of lines) {
-        tr.push(C.obs + "  " + C.faint + "│ " + C.obs + C.dim + ln + RESET);
-      }
-    } else if (m.role === "system") {
-      tr.push("");
-      for (const ln of wrapPlain(m.text, trW)) {
-        tr.push(C.obs + "  " + C.faint + "· " + C.obs + C.muted + ln + RESET);
-      }
-    } else if (m.role === "error") {
-      tr.push("");
-      for (const ln of wrapPlain(m.text, trW)) {
-        tr.push(C.obs + "  " + C.blood + "! " + C.obs + C.dim + ln + RESET);
-      }
-    }
-  }
-  if (state.busy) {
-    const frames = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
-    const el = ((Date.now() - state.startedAt) / 1000).toFixed(1);
-    const label = state.phase === "tool" ? "working the slab" : "consulting the slab";
-    tr.push("");
-    tr.push(C.obs + "  " + C.blood + frames[state.spinner % frames.length] + " " + C.muted + label + "… " + C.faint + el + "s" + RESET);
-  }
-
-  const maxScroll = Math.max(0, tr.length - transcriptH);
-  state.scroll = Math.max(0, Math.min(state.scroll, maxScroll));
-  const end = tr.length - state.scroll;
-  const start = Math.max(0, end - transcriptH);
-  const shown = tr.slice(start, end);
-  while (shown.length < transcriptH) shown.push(C.obs + "");
-
-  // ---- main column rows ----
-  const mainRows = [];
-
-  // header block (5 rows)
-  const brand = C.bloodBg + C.bold + " MORGUE " + RESET + C.obs + " " + C.muted + "where dead code wakes up" + RESET;
-  const headRight = C.muted + clock + C.faint + " · " + C.obs + C.bone + slot.label + C.obs + C.muted + " · " + slot.capability + " " + RESET;
-  const gap1 = Math.max(1, innerW - visible(brand) - visible(headRight));
-  mainRows.push(C.obs + C.faint + "┌" + "─".repeat(innerW) + "┐" + RESET);
-  mainRows.push(C.obs + C.faint + "│" + RESET + cellRow(" " + brand + " ".repeat(gap1) + headRight + " ", innerW) + C.obs + C.faint + "│" + RESET);
-  const sess = state.sessionID ? state.sessionID.slice(0, 18) : "new";
-  const subL = " " + C.blood + "SESSION " + C.obs + C.bone + sess + C.obs + C.muted + "   " + C.faint + "cwd " + C.obs + C.muted + clip(path.basename(state.cwd) || state.cwd, 22) + RESET;
-  const subR = C.muted + (state.busy ? "BUSY" : "IDLE") + C.obs + C.faint + " · stream " + C.obs + C.blood + (state.sessionID ? "live" : "ready") + " " + RESET;
-  const gap2 = Math.max(1, innerW - visible(subL) - visible(subR));
-  mainRows.push(C.obs + C.faint + "│" + RESET + cellRow(subL + " ".repeat(gap2) + subR, innerW) + C.obs + C.faint + "│" + RESET);
-  mainRows.push(C.obs + C.faint + "├" + "─".repeat(innerW) + "┤" + RESET);
-
-  // transcript rows
-  for (const row of shown) {
-    mainRows.push(C.obs + C.faint + "│" + RESET + cellRow(row, innerW) + C.obs + C.faint + "│" + RESET);
-  }
-
-  // input box
-  mainRows.push(C.obs + C.faint + "├" + "─".repeat(innerW) + "┤" + RESET);
-  const prompt = C.obs + " " + C.blood + C.bold + "▸ " + RESET;
-  const avail = innerW - 4;
-  let inputContent;
-  if (state.busy) {
-    inputContent = C.obs + " " + C.blood + "▸ " + C.obs + C.faint + "slab is busy — wait for the turn to close" + RESET;
-  } else {
-    const cp = [...state.input];
-    const startC = Math.max(0, cp.length > avail ? cp.length - avail : 0);
-    const before = cp.slice(startC, state.cursor).join("");
-    const curCh = cp[state.cursor] || " ";
-    const after = cp.slice(state.cursor + (cp[state.cursor] ? 1 : 0)).join("");
-    inputContent = prompt + C.obs + C.bone + before + C.bloodBg + curCh + RESET + C.obs + C.bone + after + RESET;
-  }
-  mainRows.push(C.obs + C.faint + "│" + RESET + cellRow(inputContent, innerW) + C.obs + C.faint + "│" + RESET);
-  const hintL = " " + C.faint + "enter send  ·  ↑↓ history  ·  /slots  ·  /model  ·  ^C quit" + RESET;
-  mainRows.push(C.obs + C.faint + "│" + RESET + cellRow(hintL, innerW) + C.obs + C.faint + "│" + RESET);
-  mainRows.push(C.obs + C.faint + "└" + "─".repeat(innerW) + "┘" + RESET);
-
-  // status line
-  const statusLeft = C.obs + " " + C.blood + "MORGUE" + C.obs + C.faint + " · " + C.muted + (state.busy ? "streaming" : "slab ready") + C.obs + C.faint + " · slot " + C.obs + C.bone + slot.label + C.obs + C.faint + " · " + C.obs + C.muted + (state.sessionID || "no session") + RESET;
-  const statusRight = C.obs + C.faint + " obsidian/bone/blood " + C.obs + C.muted + clock + " " + RESET;
-  const statusGap = Math.max(1, (mainW - 1) - visible(statusLeft) - visible(statusRight));
-  mainRows.push(padEnd(statusLeft, 0) + " ".repeat(statusGap) + statusRight + C.obs + RESET);
-
-  // ---- sidebar (when wide) ----
-  let sideRows = [];
-  if (sidebarW > 0) {
-    const sw = sidebarW - 2; // inner width after two border cells
-    const row = (content) => C.obs + C.faint + "│" + RESET + cellRow(content, sw) + C.obs + C.faint + "│" + RESET;
-    const blank = () => row(" ".repeat(sw));
-    sideRows.push(C.obs + C.faint + "┌" + "─".repeat(sw) + "┐" + RESET);
-    sideRows.push(row(" " + C.bloodBg + C.bold + " M  " + RESET + C.obs + C.blood + "▰" + RESET));
-    sideRows.push(row(" " + C.boneBg + C.bold + " MORGUE " + RESET));
-    sideRows.push(row(" " + C.muted + "where dead code wakes up" + RESET));
-    sideRows.push(C.obs + C.faint + "├" + "─".repeat(sw) + "┤" + RESET);
-    sideRows.push(row(" " + C.faint + "CAPABILITY SLOTS" + RESET));
-    sideRows.push(blank());
-    SLOTS.forEach((s, i) => {
-      const active = i === state.slotIdx;
-      const dot = active ? C.blood + "▸" : C.faint + "·";
-      const name = active ? C.bloodBg + C.bold + " " + s.label + " " + RESET : C.obs + C.bone + s.label + C.obs;
-      sideRows.push(row(" " + dot + " " + name));
-      const cap = "   " + (active ? C.dim : C.faint) + s.capability;
-      sideRows.push(row(cap));
-      if (active) sideRows.push(row("   " + C.muted + s.tagline));
-      sideRows.push(blank());
-    });
-    sideRows.push(C.obs + C.faint + "├" + "─".repeat(sw) + "┤" + RESET);
-    const ready = SLOTS.length;
-    sideRows.push(row(" " + C.faint + "SYSTEM" + RESET));
-    sideRows.push(row(" " + C.muted + "slots    " + C.obs + C.bone + String(ready) + " / 5 ready"));
-    sideRows.push(row(" " + C.muted + "engine   " + C.obs + C.blood + (state.busy ? "busy" : "online")));
-    sideRows.push(row(" " + C.muted + "cwd      " + C.obs + C.bone + clip(path.basename(state.cwd) || "/", 14)));
-    sideRows.push(row(" " + C.muted + "vault    " + C.obs + C.bone + "sealed"));
-    sideRows.push(blank());
-    sideRows.push(row(" " + C.faint + "/help for commands" + RESET));
-    while (sideRows.length < sidebarH - 1) sideRows.push(blank());
-    sideRows = sideRows.slice(0, sidebarH - 1);
-    sideRows.push(C.obs + C.faint + "└" + "─".repeat(sw) + "┘" + RESET);
-  }
-
-  // ---- compose full frame ----
-  let out = ESC + "?25l" + ESC + "H";
-  for (let r = 0; r < rows; r++) {
-    let line;
-    if (sidebarW > 0) {
-      const left = sideRows[r] || (C.obs + C.faint + "│" + cellRow("", sidebarW - 1) + C.obs + C.faint + "│" + RESET);
-      let right = mainRows[r] || (C.obs + " ".repeat(mainW) + RESET);
-      right = padEnd(right, mainW);
-      line = left + right;
-    } else {
-      line = padEnd(mainRows[r] || (C.obs + " ".repeat(cols) + RESET), cols);
-    }
-    out += line + (r < rows - 1 ? "\n" : "");
-  }
-  out += ESC + "?25h";
-  process.stdout.write(out);
-}
-
-// ------------------------------------------------------------------ timers ---
-function tick() {
-  if (state.busy) {
-    state.spinner = (state.spinner + 1) % 10;
-    invalidate();
-  }
-}
-function startBusy(phase) {
-  state.busy = true;
-  state.phase = phase || "think";
-  state.startedAt = Date.now();
-  state.spinner = 0;
-  state.spinnerTimer = setInterval(tick, 90);
-  state.elapsedTimer = setInterval(invalidate, 120);
-  invalidate();
-}
-function stopBusy() {
-  state.busy = false;
-  state.phase = "idle";
-  if (state.spinnerTimer) clearInterval(state.spinnerTimer);
-  if (state.elapsedTimer) clearInterval(state.elapsedTimer);
-  state.spinnerTimer = null;
-  state.elapsedTimer = null;
-  state.child = null;
-  invalidate();
-}
-
-// ---------------------------------------------------------------- messages ---
-function pushMessage(role, text) {
-  state.messages.push({ role, text: String(text == null ? "" : text) });
-  if (state.messages.length > 120) state.messages.splice(0, state.messages.length - 120);
-  state.scroll = 0;
-  invalidate();
-}
-
-// ------------------------------------------------------------------- engine ---
-function runEngine(prompt) {
-  const bin = engineBin();
-  if (!bin) {
-    pushMessage("error", "engine binary missing — reinstall with the curl one-liner");
-    stopBusy();
+// --------------------------------------------------------------- git + files ---
+function refreshGit(force) {
+  const now = Date.now();
+  if (!force && now - state.git.at < 4000) return;
+  state.git.at = now;
+  const r = spawnSync("git", ["status", "--porcelain", "-b"], { cwd: state.cwd, encoding: "utf8", timeout: 1800, maxBuffer: 4 * 1024 * 1024 });
+  if (r.status !== 0) {
+    state.git = { repo: false, branch: "", dirty: 0, at: now };
     return;
   }
-  const slot = SLOTS[state.slotIdx];
-  const args = ["run", "--format", "json", "--model", slot.model];
-  if (state.sessionID) args.push("--session", state.sessionID);
-  args.push(prompt);
-
-  const env = { ...process.env };
-  // The service owns egress; strip socks proxies that opencode rejects.
-  for (const k of ["HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy"]) {
-    if (/^socks/i.test(env[k] || "")) delete env[k];
+  const lines = (r.stdout || "").split("\n").filter(Boolean);
+  const head = lines.shift() || "";
+  let branch = "";
+  if (head.startsWith("## ")) {
+    let rest = head.slice(3);
+    const dots = rest.indexOf("...");
+    if (dots >= 0) rest = rest.slice(0, dots);
+    branch = rest.split(" ")[0] || "HEAD";
   }
+  state.git = { repo: true, branch, dirty: lines.length, at: now };
+}
+function gitChangedFiles() {
+  const r = git(["status", "--porcelain", "-uall", "--", "."], 2500);
+  if (!r.ok) return [];
+  const out = [];
+  for (const line of r.out.split("\n")) {
+    if (!line || line.length < 4) continue;
+    let p = line.slice(3);
+    if (p.startsWith('"') && p.endsWith('"')) {
+      try { p = JSON.parse(p); } catch { p = p.slice(1, -1); }
+    }
+    if (p.includes(" -> ")) p = p.split(" -> ").pop();
+    if (p) out.push(p);
+  }
+  return out;
+}
+function ensureFiles(force) {
+  if (state.files && !force) return state.files;
+  const out = [];
+  const skip = new Set(["node_modules", ".git", "dist", "build", "out", ".next", ".cache", "vendor", "target", "coverage", ".turbo"]);
+  const walk = (dir, rel, depth) => {
+    if (out.length >= 2500 || depth > 7) return;
+    let ents;
+    try { ents = fs.readdirSync(dir, { withFileTypes: true }); } catch { return; }
+    ents.sort((a, b) => a.name.localeCompare(b.name));
+    for (const ent of ents) {
+      if (out.length >= 2500) break;
+      if (ent.name === "." || ent.name === "..") continue;
+      const r = rel ? rel + "/" + ent.name : ent.name;
+      if (ent.isDirectory()) {
+        if (skip.has(ent.name)) continue;
+        walk(path.join(dir, ent.name), r, depth + 1);
+      } else if (ent.isFile()) {
+        out.push(r);
+      }
+    }
+  };
+  walk(state.cwd, "", 0);
+  state.files = out;
+  return out;
+}
+function fileMatches(query) {
+  const files = ensureFiles();
+  const q = query.toLowerCase();
+  if (!q) return files.slice(0, 12);
+  const scored = [];
+  for (const f of files) {
+    const lf = f.toLowerCase();
+    const idx = lf.indexOf(q);
+    const base = lf.slice(lf.lastIndexOf("/") + 1);
+    if (idx < 0 && !base.includes(q)) continue;
+    let score = idx < 0 ? 500 : idx;
+    if (base.startsWith(q)) score -= 100;
+    scored.push([score, f]);
+  }
+  scored.sort((a, b) => a[0] - b[0] || a[1].length - b[1].length);
+  return scored.slice(0, 12).map((x) => x[1]);
+}
+
+// --------------------------------------------------------------- checkpoints ---
+function captureCheckpoint(promptText) {
+  refreshGit(true);
+  if (!state.git.repo) return null;
+  const headR = git(["rev-parse", "HEAD"], 1500);
+  const head = headR.ok ? headR.out.trim() : "";
+  const changed = gitChangedFiles();
+  const id = Date.now() + "-" + Math.random().toString(36).slice(2, 7);
+  const dir = path.join(CKPT_ROOT, id);
+  const manifest = { id, ts: Date.now(), prompt: String(promptText || "").slice(0, 160), head, cwd: state.cwd, files: [] };
+  let copied = 0;
+  try {
+    fs.mkdirSync(path.join(dir, "files"), { recursive: true });
+    for (const rel of changed.slice(0, 120)) {
+      const abs = path.resolve(state.cwd, rel);
+      if (!abs.startsWith(path.resolve(state.cwd))) continue;
+      let st;
+      try { st = fs.statSync(abs); } catch { st = null; }
+      if (st && st.isFile() && st.size <= 1024 * 1024) {
+        const backup = String(copied);
+        fs.copyFileSync(abs, path.join(dir, "files", backup));
+        manifest.files.push({ path: rel, existed: true, backup });
+        copied++;
+      } else {
+        manifest.files.push({ path: rel, existed: false });
+      }
+    }
+    fs.writeFileSync(path.join(dir, "manifest.json"), JSON.stringify(manifest, null, 2));
+    pruneCheckpoints();
+    return manifest;
+  } catch {
+    try { fs.rmSync(dir, { recursive: true, force: true }); } catch {}
+    return null;
+  }
+}
+function listCheckpoints() {
+  try {
+    if (!fs.existsSync(CKPT_ROOT)) return [];
+    const dirs = fs.readdirSync(CKPT_ROOT).filter((d) => {
+      try { return fs.existsSync(path.join(CKPT_ROOT, d, "manifest.json")); } catch { return false; }
+    });
+    const out = [];
+    for (const d of dirs) {
+      try {
+        const m = JSON.parse(fs.readFileSync(path.join(CKPT_ROOT, d, "manifest.json"), "utf8"));
+        if (m && m.cwd === state.cwd) out.push({ ...m, dir: path.join(CKPT_ROOT, d) });
+      } catch {}
+    }
+    out.sort((a, b) => b.ts - a.ts);
+    return out;
+  } catch { return []; }
+}
+function pruneCheckpoints() {
+  try {
+    const all = fs.readdirSync(CKPT_ROOT).map((d) => ({ d, p: path.join(CKPT_ROOT, d) }))
+      .filter((x) => fs.existsSync(path.join(x.p, "manifest.json")))
+      .map((x) => { try { return { ...x, ts: fs.statSync(x.p).mtimeMs }; } catch { return { ...x, ts: 0 }; } })
+      .sort((a, b) => b.ts - a.ts);
+    for (const old of all.slice(30)) {
+      try { fs.rmSync(old.p, { recursive: true, force: true }); } catch {}
+    }
+  } catch {}
+}
+function openCheckpointPicker() {
+  const cps = listCheckpoints();
+  if (!cps.length) { addItem({ kind: "system", text: "no checkpoints for this workspace yet — one is captured before every turn in a git repo." }); return; }
+  openPicker({
+    title: "CHECKPOINTS",
+    subtitle: "Pick a turn to rewind working-tree files. Code changes since then are reverted.",
+    idx: 0,
+    items: cps.map((m) => ({
+      label: new Date(m.ts).toLocaleString(),
+      hint: m.files.length + " file" + (m.files.length === 1 ? "" : "s"),
+      desc: m.prompt || "(no prompt)",
+      value: m,
+    })),
+    onPick: (it) => confirmRestore(it.value),
+  });
+}
+function confirmRestore(m) {
+  const files = (m.files || []).map((f) => f.path).slice(0, 8).join("\n  ");
+  const more = (m.files || []).length > 8 ? "\n  … +" + ((m.files || []).length - 8) + " more" : "";
+  openConfirm(
+    "RESTORE CHECKPOINT?",
+    "Rewind working tree to before:\n  \"" + (m.prompt || "untitled turn") + "\"\n\nFiles touched:\n  " + (files || "(none)") + more +
+      "\n\nChanges made after this checkpoint will be lost.",
+    () => restoreCheckpoint(m)
+  );
+}
+function restoreCheckpoint(m) {
+  let restored = 0, removed = 0, cleaned = 0;
+  const inManifest = new Map((m.files || []).map((f) => [f.path, f]));
+  const nowChanged = gitChangedFiles();
+  const allPaths = new Set([...nowChanged, ...inManifest.keys()]);
+  for (const rel of allPaths) {
+    const abs = path.resolve(state.cwd, rel);
+    if (!abs.startsWith(path.resolve(state.cwd))) continue;
+    const entry = inManifest.get(rel);
+    try {
+      if (entry && entry.existed) {
+        const backup = path.join(m.dir, "files", String(entry.backup));
+        if (fs.existsSync(backup)) {
+          fs.mkdirSync(path.dirname(abs), { recursive: true });
+          fs.copyFileSync(backup, abs);
+          restored++;
+        }
+      } else if (entry && !entry.existed) {
+        try { fs.rmSync(abs, { force: true }); removed++; } catch {}
+      } else {
+        const tracked = git(["cat-file", "-e", (m.head || "HEAD") + ":" + rel], 1000);
+        if (tracked.ok) {
+          git(["checkout", m.head || "HEAD", "--", rel], 3000);
+          restored++;
+        } else if (fs.existsSync(abs)) {
+          fs.rmSync(abs, { force: true });
+          cleaned++;
+        }
+      }
+    } catch {}
+  }
+  refreshGit(true);
+  addItem({ kind: "system", text: "checkpoint restored — " + restored + " file(s) rewound" + (removed ? ", " + removed + " created file(s) removed" : "") + (cleaned ? ", " + cleaned + " untracked file(s) cleaned" : "") + "." });
+}
+
+// ---------------------------------------------------------------- sessions ---
+function loadSessionList() {
+  const bin = engineBin();
+  if (!bin) return [];
+  const r = spawnSync(bin, ["session", "list", "--format", "json", "-n", "40"], { cwd: state.cwd, env: engineEnv(), encoding: "utf8", timeout: 6000, maxBuffer: 4 * 1024 * 1024 });
+  if (r.status !== 0) return [];
+  try {
+    const arr = JSON.parse(r.stdout || "[]");
+    return Array.isArray(arr) ? arr : [];
+  } catch { return []; }
+}
+function openSessionPicker() {
+  const list = loadSessionList();
+  state.sessions = list;
+  const items = [{ label: "＋ NEW SESSION", hint: "fresh", desc: "Open a clean slab in this directory", value: null }];
+  for (const s of list) {
+    if (s.directory && path.resolve(s.directory) !== path.resolve(state.cwd)) continue;
+    const when = s.updated || s.created || 0;
+    items.push({
+      label: sanitize(s.title || "untitled"),
+      hint: when ? new Date(when).toLocaleString() : "",
+      desc: shortId(s.id, 22) + (s.id === state.sessionID ? " · current" : ""),
+      value: s.id,
+    });
+  }
+  openPicker({
+    title: "SESSIONS",
+    subtitle: Math.max(0, items.length - 1) + " saved session(s) in this workspace",
+    idx: state.sessionID ? Math.min(1, items.length - 1) : 0,
+    items,
+    emptyText: "no saved sessions",
+    onPick: (it) => {
+      if (!it.value) { newSession(); return; }
+      loadSession(it.value);
+    },
+  });
+}
+function loadSession(id) {
+  const bin = engineBin();
+  if (!bin) return;
+  const r = spawnSync(bin, ["session", "export", id], { cwd: state.cwd, env: engineEnv(), encoding: "utf8", timeout: 9000, maxBuffer: 32 * 1024 * 1024 });
+  if (r.status !== 0) { addItem({ kind: "error", text: "could not load session — engine returned " + r.status }); return; }
+  let data;
+  try { data = JSON.parse(r.stdout || "{}"); } catch { addItem({ kind: "error", text: "could not parse session export" }); return; }
+  if (!data || !Array.isArray(data.messages)) { addItem({ kind: "error", text: "session has no readable transcript" }); return; }
+  const items = [];
+  const blocks = new Map();
+  let toolCount = 0;
+  const push = (it) => { it.ts = it.ts || Date.now(); items.push(it); };
+  for (const m of data.messages) {
+    if (m.type === "user") {
+      push({ kind: "user", ts: m.time ? m.time.created : Date.now(), text: sanitize(m.text || "") });
+    } else if (m.type === "assistant" && Array.isArray(m.content)) {
+      for (const c of m.content) {
+        if (c.type === "reasoning") {
+          push({ kind: "thinking", ts: c.time && c.time.start, text: sanitize(c.text || "") });
+        } else if (c.type === "text") {
+          push({ kind: "assistant", ts: c.time && c.time.start, text: sanitize(c.text || ""), slot: "ARCHIVE" });
+        } else if (c.type === "tool") {
+          toolCount++;
+          const st = c.state || {};
+          const outText = toolOutputText(st);
+          push({ kind: "tool", id: c.id || ("tool-" + toolCount), ts: c.time && c.time.start, ms: c.time && c.time.end && c.time.start ? c.time.end - c.time.start : 0, name: String(c.name || "tool"), input: toolInputText(st.input), output: sanitize(outText), status: st.status || "completed", exit: st.metadata && st.metadata.exit });
+        }
+      }
+    }
+  }
+  if (state.busy && state.child) cancelEngine(true);
+  state.gen++;
+  state.sessionID = id;
+  state.sessionTitle = sanitize((data.info && data.info.title) || "");
+  state.items = items.slice(-400);
+  state.blocks = blocks;
+  state.scroll = 0;
+  state.queue = [];
+  state.turns = items.filter((i) => i.kind === "user").length;
+  state.toolCount = toolCount;
+  const lastA = [...state.items].reverse().find((i) => i.kind === "assistant");
+  state.lastResponse = lastA ? lastA.text : "";
+  invalidate();
+  note("resumed " + shortId(id, 14) + " · " + state.items.length + " block(s)");
+}
+function toolInputText(input) {
+  if (input == null) return "";
+  if (typeof input === "string") return input;
+  if (typeof input === "object") {
+    if (typeof input.command === "string") return input.command;
+    if (typeof input.filePath === "string") return input.filePath;
+    if (typeof input.path === "string") return input.path;
+    if (typeof input.pattern === "string") return input.pattern;
+    try { return JSON.stringify(input); } catch { return String(input); }
+  }
+  return String(input);
+}
+function toolOutputText(st) {
+  if (!st) return "";
+  if (Array.isArray(st.content)) {
+    return st.content.map((x) => (x && typeof x.text === "string" ? x.text : (x && x.type ? "[" + x.type + "]" : ""))).filter(Boolean).join("\n");
+  }
+  if (typeof st.output === "string") return st.output;
+  if (typeof st.output === "object" && st.output) {
+    try { return JSON.stringify(st.output); } catch { return String(st.output); }
+  }
+  return "";
+}
+
+// -------------------------------------------------------------------- diff ---
+function openDiffOverlay() {
+  refreshGit(true);
+  if (!state.git.repo) { addItem({ kind: "system", text: "not a git worktree — nothing to diff." }); return; }
+  let out = git(["diff", "HEAD", "--no-color"], 3500).out || "";
+  if (!out.trim()) {
+    const unstaged = git(["diff", "--no-color"], 2500).out || "";
+    const staged = git(["diff", "--cached", "--no-color"], 2500).out || "";
+    out = unstaged + staged;
+  }
+  if (!out.trim()) {
+    const list = gitChangedFiles();
+    out = list.length ? "No tracked diff. Untracked files:\n" + list.map((p) => "  ?? " + p).join("\n") : "Working tree is clean. Nothing to diff.";
+  }
+  openPager("GIT DIFF", out, { nowrap: true });
+}
+
+function exportTranscript() {
+  const lines = ["# MORGUE session export", "", "- session: " + (state.sessionID || "local"), "- title: " + (state.sessionTitle || "untitled"), "- cwd: " + state.cwd, "- exported: " + new Date().toISOString(), ""];
+  for (const it of state.items) {
+    if (it.kind === "user") lines.push("## YOU", "", it.text, "");
+    else if (it.kind === "assistant") lines.push("## MORGUE", "", it.text, "");
+    else if (it.kind === "tool") lines.push("### tool · " + it.name + " · " + it.status, "", "```", it.input || "", "```", "", it.output ? "```\n" + it.output + "\n```" : "", "");
+    else if (it.kind === "system" || it.kind === "error") lines.push("> " + it.text, "");
+  }
+  try {
+    const dir = path.join(STATE_DIR, "exports");
+    fs.mkdirSync(dir, { recursive: true });
+    const stamp = new Date().toISOString().replace(/[:.]/g, "-");
+    const file = path.join(dir, "morgue-" + (state.sessionID ? shortId(state.sessionID, 10) : "local") + "-" + stamp + ".md");
+    fs.writeFileSync(file, lines.join("\n"));
+    addItem({ kind: "system", text: "transcript exported → " + file });
+  } catch (err) {
+    addItem({ kind: "error", text: "export failed: " + (err && err.message ? err.message : String(err)) });
+  }
+}
+
+// ------------------------------------------------------------- local shell ---
+const DANGEROUS_SHELL = /(^|[;&|]\s*)(rm\s+(-[^\s]*\s+)*-?[rf]|sudo\b|chmod\s+-R|chown\s+-R|dd\s+if=|mkfs\b|git\s+reset\s+--hard|git\s+clean\s+-[a-z]*f|git\s+push\s+(-f|--force)|shutdown\b|reboot\b|killall\b)/i;
+function submitShell(cmd) {
+  if (!cmd.trim()) return;
+  if (DANGEROUS_SHELL.test(cmd) && !state.alwaysAllowShell) {
+    state.overlay = {
+      kind: "approve",
+      title: "SHELL APPROVAL",
+      cmd,
+      idx: 0,
+      options: ["Allow once", "Always allow this session", "Deny"],
+    };
+    invalidate();
+    return;
+  }
+  runLocalShell(cmd);
+}
+function runLocalShell(cmd) {
+  const item = { kind: "tool", id: "local-" + Date.now(), ts: Date.now(), name: "shell (local)", input: cmd, output: "", status: "running", ms: 0, started: Date.now() };
+  state.items.push(item);
+  state.scroll = 0;
+  state.runningShells++;
+  invalidate();
+  let child;
+  try {
+    child = spawn("/bin/bash", ["-lc", cmd], { cwd: state.cwd, env: process.env, stdio: ["ignore", "pipe", "pipe"] });
+  } catch (err) {
+    item.status = "failed"; item.output = String(err && err.message ? err.message : err); state.runningShells--; invalidate(); return;
+  }
+  let buf = "";
+  let lastFlush = 0;
+  const onData = (chunk) => {
+    buf = (buf + chunk.toString("utf8")).slice(-200000);
+    const now = Date.now();
+    if (now - lastFlush > 80) { lastFlush = now; item.output = buf; invalidate(); }
+  };
+  child.stdout.on("data", onData);
+  child.stderr.on("data", onData);
+  child.on("error", (err) => { buf += "\n" + String(err && err.message ? err.message : err); });
+  child.on("close", (code, signal) => {
+    item.output = buf;
+    item.status = signal ? "cancelled" : (code === 0 ? "completed" : "failed");
+    item.exit = code;
+    item.ms = Date.now() - item.started;
+    state.runningShells = Math.max(0, state.runningShells - 1);
+    invalidate();
+    if (state.queue.length && !state.busy && !state.runningShells) drainQueue();
+  });
+  for (const it of state.items) { if (it.id === item.id) { it.status = "running"; } }
+}
+
+// ------------------------------------------------------------------ engine ---
+function historyPush(text) {
+  const t = String(text || "").trim();
+  if (!t) return;
+  if (state.history[state.history.length - 1] !== t) state.history.push(t);
+  if (state.history.length > 300) state.history = state.history.slice(-300);
+  state.histIdx = -1;
+  savePrefs();
+}
+function deriveTitle(prompt) {
+  return sanitize(String(prompt || "").replace(/\s+/g, " ").trim().slice(0, 60)) || "morgue session";
+}
+function submitPrompt(prompt) {
+  const text = String(prompt || "").trim();
+  if (!text) return;
+  if (state.busy || state.runningShells) {
+    state.queue.push(text);
+    addItem({ kind: "system", text: "queued · " + text.split("\n")[0].slice(0, 70) });
+    invalidate();
+    return;
+  }
+  historyPush(text);
+  addItem({ kind: "user", text });
+  state.turns++;
+  const cp = captureCheckpoint(text);
+  if (cp) state.checkpoint = cp;
+  runEngine(text);
+}
+function submitComposer() {
+  const raw = state.input;
+  const text = raw.trim();
+  state.input = "";
+  state.cursor = 0;
+  state.histIdx = -1;
+  state.popup = null;
+  state.menuSig = "";
+  state.dismissSig = "";
+  if (!text) { invalidate(); return; }
+  if (text.startsWith("/") && !text.includes("\n")) {
+    if (runCommandLine(text)) { invalidate(); return; }
+  }
+  if (text.startsWith("!")) {
+    const cmd = text.slice(1).trim();
+    if (!cmd) { invalidate(); return; }
+    if (state.busy) {
+      state.queue.push(text);
+      addItem({ kind: "system", text: "queued shell · " + cmd.slice(0, 70) });
+      invalidate();
+      return;
+    }
+    submitShell(cmd);
+    return;
+  }
+  if (state.busy || state.runningShells) {
+    state.queue.push(text);
+    historyPush(text);
+    addItem({ kind: "system", text: "queued · " + text.split("\n")[0].slice(0, 70) });
+    invalidate();
+    return;
+  }
+  submitPrompt(text);
+}
+function drainQueue() {
+  if (state.busy || state.runningShells || !state.queue.length) return;
+  const next = state.queue.shift();
+  setTimeout(() => {
+    if (state.busy || state.runningShells) { state.queue.unshift(next); return; }
+    if (next.startsWith("/") && !next.includes("\n")) { runCommandLine(next); return; }
+    if (next.startsWith("!")) { submitShell(next.slice(1).trim()); return; }
+    submitPrompt(next);
+  }, 30);
+}
+function cancelEngine(silent) {
+  if (!state.child) return;
+  state.cancelRequested = true;
+  try { state.child.kill("SIGTERM"); } catch {}
+  setTimeout(() => {
+    try { if (state.child) state.child.kill("SIGKILL"); } catch {}
+  }, 1500).unref?.();
+  if (!silent) note("cancelling turn…");
+}
+
+function runEngine(prompt) {
+  const bin = engineBin();
+  if (!bin) { addItem({ kind: "error", text: "engine binary missing — reinstall with the curl one-liner" }); return; }
+  const slot = activeSlot();
+  const mode = activeMode();
+  const args = ["run", "--format", "json", "--thinking", "--auto", "--model", slot.model, "--agent", mode.id];
+  if (state.sessionID) {
+    args.push("--session", state.sessionID);
+  } else {
+    state.sessionTitle = deriveTitle(prompt);
+    args.push("--title", state.sessionTitle);
+  }
+  args.push(prompt);
 
   let child;
   try {
-    child = spawn(bin, args, { cwd: state.cwd, env, stdio: ["ignore", "pipe", "pipe"] });
+    child = spawn(bin, args, { cwd: state.cwd, env: engineEnv(), stdio: ["ignore", "pipe", "pipe"] });
   } catch (err) {
-    stopBusy();
-    pushMessage("error", "failed to start engine: " + (err && err.message ? err.message : String(err)));
+    addItem({ kind: "error", text: "failed to start engine: " + sanitize(err && err.message ? err.message : String(err)) });
+    invalidate();
     return;
   }
   state.child = child;
-  startBusy("think");
+  state.busy = true;
+  state.cancelRequested = false;
+  state.phase = "thinking";
+  state.startedAt = Date.now();
+  state.finishedAt = 0;
+  const gen = state.gen;
+  invalidate();
 
   let outBuf = "";
   let errBuf = "";
-  let liveMsg = null;
   let sawError = "";
-  let gotText = false;
+  let gotAny = false;
+  let turnTools = 0;
+  const liveBlocks = new Set();
 
   const handleEvent = (line) => {
     if (!line.trim()) return;
+    if (gen !== state.gen) return;
     let ev;
     try { ev = JSON.parse(line); } catch { return; }
-    if (ev.sessionID && !state.sessionID) state.sessionID = ev.sessionID;
-    if (ev.part && ev.part.sessionID && !state.sessionID) state.sessionID = ev.part.sessionID;
-    if (ev.type === "tool" || (ev.part && ev.part.type === "tool")) {
-      state.phase = "tool";
-      invalidate();
-    } else if (ev.type === "text" && ev.part && typeof ev.part.text === "string") {
-      if (!liveMsg) {
-        liveMsg = { role: "assistant", text: "", live: true };
-        state.messages.push(liveMsg);
+    const sid = ev.sessionID || (ev.part && ev.part.sessionID);
+    if (sid && !state.sessionID) state.sessionID = sid;
+    const p = ev.part || {};
+    if (ev.type === "text" || p.type === "text") {
+      gotAny = true;
+      const text = typeof p.text === "string" ? p.text : "";
+      const key = "t:" + (p.id || p.messageID || "main");
+      let block = state.blocks.get(key);
+      if (!block) {
+        block = { kind: "assistant", ts: Date.now(), text: "", live: true, slot: slot.label, key };
+        state.blocks.set(key, block);
+        state.items.push(block);
+        liveBlocks.add(block);
       }
-      // handle cumulative vs delta styles defensively
-      const chunk = ev.part.text;
-      if (chunk.startsWith(liveMsg.text)) liveMsg.text = chunk;
-      else liveMsg.text += chunk;
-      gotText = true;
-      state.scroll = 0;
+      if (text.startsWith(block.text)) block.text = text;
+      else block.text += text;
+      if (state.scroll === 0) invalidate();
+      return;
+    }
+    if (ev.type === "reasoning" || p.type === "reasoning") {
+      gotAny = true;
+      const text = typeof p.text === "string" ? p.text : "";
+      const key = "r:" + (p.id || p.messageID || "main");
+      let block = state.blocks.get(key);
+      if (!block) {
+        block = { kind: "thinking", ts: Date.now(), text: "", live: true, key };
+        state.blocks.set(key, block);
+        state.items.push(block);
+        liveBlocks.add(block);
+      }
+      if (text.startsWith(block.text)) block.text = text;
+      else block.text += text;
+      if (state.scroll === 0) invalidate();
+      return;
+    }
+    if (ev.type === "tool_use" || ev.type === "tool" || p.type === "tool") {
+      gotAny = true;
+      state.phase = "tool";
+      const st = p.state || {};
+      const toolKey = "x:" + (p.partID || p.id || ("tool-" + Date.now()));
+      let item = state.blocks.get(toolKey);
+      const toolName = String(p.tool || p.name || "tool");
+      if (!item) {
+        item = {
+          kind: "tool", id: p.id || toolKey, key: toolKey, ts: Date.now(),
+          name: toolName, input: toolInputText(st.input), output: "",
+          status: st.status || "running", exit: st.metadata && st.metadata.exit,
+          started: Date.now(), ms: 0, live: true,
+        };
+        state.blocks.set(toolKey, item);
+        state.items.push(item);
+        liveBlocks.add(item);
+        turnTools++;
+        state.toolCount++;
+      } else {
+        if (st.input) item.input = toolInputText(st.input);
+        item.status = st.status || item.status;
+        if (st.metadata && st.metadata.exit != null) item.exit = st.metadata.exit;
+      }
+      const out = toolOutputText(st);
+      if (out) item.output = sanitize(out);
+      if (item.status !== "running" && item.status !== "pending") {
+        item.live = false;
+        item.ms = Date.now() - (item.started || Date.now());
+        state.phase = "thinking";
+      }
       invalidate();
-    } else if (ev.type === "error") {
-      sawError = (ev.error && ((ev.error.data && ev.error.data.message) || ev.error.message)) || ev.message || "engine error";
-    } else if (ev.type === "step_finish") {
-      state.phase = "think";
+      return;
+    }
+    if (ev.type === "step_start") {
+      state.phase = state.phase === "tool" ? "tool" : "thinking";
       invalidate();
+      return;
+    }
+    if (ev.type === "step_finish") {
+      state.phase = "thinking";
+      invalidate();
+      return;
+    }
+    if (ev.type === "error" || ev.error) {
+      const e = ev.error || ev;
+      const msg = (e.data && e.data.message) || e.message || "engine error";
+      sawError = sanitize(String(msg));
+      return;
+    }
+    if (ev.type === "permission" || ev.type === "question" || ev.type === "ask") {
+      addItem({ kind: "system", text: "engine requested input — running with AUTO approvals" });
+      return;
     }
   };
 
@@ -429,258 +1235,1675 @@ function runEngine(prompt) {
     }
   });
   child.stderr.on("data", (chunk) => {
-    errBuf = (errBuf + chunk.toString("utf8")).slice(-3000);
+    errBuf = (errBuf + chunk.toString("utf8")).slice(-4000);
   });
   child.on("error", (err) => {
-    stopBusy();
-    pushMessage("error", "engine spawn failed: " + (err && err.message ? err.message : String(err)));
+    sawError = sanitize(err && err.message ? err.message : String(err));
   });
-  child.on("close", (code) => {
-    if (outBuf.trim()) handleEvent(outBuf.trim());
-    if (liveMsg) liveMsg.live = false;
-    stopBusy();
-    const cleaned = liveMsg ? liveMsg.text.trim() : "";
-    if (cleaned) {
-      liveMsg.text = cleaned;
+  child.on("close", (code, signal) => {
+    if (gen === state.gen) {
+      if (outBuf.trim()) { handleEvent(outBuf.trim()); outBuf = ""; }
+      for (const b of liveBlocks) {
+        b.live = false;
+        if (b.kind === "tool") {
+          if (b.status === "running" || b.status === "pending") b.status = state.cancelRequested ? "cancelled" : (code === 0 ? "completed" : "failed");
+          b.ms = Date.now() - (b.started || Date.now());
+        }
+        if (b.kind === "assistant") {
+          b.text = b.text.trim();
+          if (b.text) { state.lastResponse = b.text; gotAny = true; }
+        }
+        if (b.kind === "thinking") b.text = b.text.trim();
+      }
+      const wasCancelled = state.cancelRequested;
+      if (wasCancelled || signal) {
+        if (wasCancelled) addItem({ kind: "system", text: "turn cancelled — slab held." });
+      } else if (sawError && !gotAny) {
+        addItem({ kind: "error", text: "engine: " + sawError.slice(0, 400) });
+      } else if (code !== 0 && !gotAny) {
+        const tail = stripAnsi(errBuf).split("\n").map((l) => l.trim()).filter(Boolean).slice(-1)[0] || "";
+        addItem({ kind: "error", text: "engine exited " + code + (tail ? " — " + sanitize(tail).slice(0, 240) : "") });
+      } else if (!gotAny && turnTools === 0) {
+        addItem({ kind: "system", text: "(empty response)" });
+      }
+    }
+    if (state.child === child) {
+      state.busy = false;
+      state.child = null;
+      state.cancelRequested = false;
+      state.phase = "idle";
+      state.finishedAt = Date.now();
+    }
+    invalidate();
+    drainQueue();
+  });
+}
+
+// ------------------------------------------------------------ popup / menus ---
+function inputCp() { return cpArr(state.input); }
+function insertText(text) {
+  const clean = String(text == null ? "" : text).replace(/\r\n?/g, "\n");
+  if (!clean) return;
+  const cps = inputCp();
+  const add = cpArr(clean);
+  state.dismissSig = "";
+  cps.splice(state.cursor, 0, ...add);
+  state.input = cps.join("");
+  state.cursor += add.length;
+  if (state.input.length > 100000) { state.input = state.input.slice(0, 100000); state.cursor = Math.min(state.cursor, inputCp().length); }
+  invalidate();
+}
+function computePopup() {
+  if (state.overlay) { state.popup = null; return; }
+  const cps = inputCp();
+  const before = cps.slice(0, state.cursor).join("");
+  let popup = null;
+  if (state.input.startsWith("/") && !/\s/.test(state.input) && state.cursor <= cps.length) {
+    const q = state.input.slice(1).toLowerCase();
+    const matches = COMMANDS.filter((c) => c.name.startsWith(q) || c.name.includes(q));
+    matches.sort((a, b) => (a.name.startsWith(q) ? 0 : 1) - (b.name.startsWith(q) ? 0 : 1) || a.name.localeCompare(b.name));
+    if (matches.length) {
+      popup = {
+        kind: "slash",
+        query: q,
+        items: matches.map((c) => ({ label: "/" + c.name, hint: c.args, desc: c.desc, accept: "/" + c.name + (c.args ? " " : ""), name: c.name })),
+      };
+    }
+  } else {
+    const m = /(?:^|\s)@([^\s@]*)$/.exec(before);
+    if (m) {
+      const query = m[1] || "";
+      const files = fileMatches(query);
+      if (files.length) {
+        popup = {
+          kind: "file",
+          query,
+          startCp: state.cursor - cpArr("@" + query).length,
+          items: files.map((f) => ({ label: "@" + f, hint: "", desc: "mention file", accept: "@" + f + " " })),
+        };
+      }
+    }
+  }
+  if (popup) {
+    const sig = popup.kind + ":" + popup.query;
+    if (sig === state.dismissSig) {
+      state.popup = null;
+      return;
+    }
+    if (sig !== state.menuSig) {
+      state.menuSig = sig;
+      state.menuIdx = 0;
+    }
+    popup.sig = sig;
+    if (state.menuIdx >= popup.items.length) state.menuIdx = popup.items.length - 1;
+    if (state.menuIdx < 0) state.menuIdx = 0;
+  } else if (state.menuSig) {
+    state.menuSig = "";
+    state.menuIdx = 0;
+  }
+  state.popup = popup;
+}
+function acceptPopup(runSlash) {
+  const popup = state.popup;
+  if (!popup) return false;
+  const item = popup.items[state.menuIdx] || popup.items[0];
+  if (!item) return false;
+  if (popup.kind === "slash") {
+    state.input = "/" + item.name + (item.hint ? " " : "");
+    state.cursor = inputCp().length;
+    state.popup = null; state.menuSig = ""; state.menuIdx = 0;
+    if (runSlash) {
+      if (item.hint) {
+        // command takes arguments; open its picker/run bare command with arg empty
+        state.input = "/" + item.name;
+        state.cursor = inputCp().length;
+        submitComposer();
+      } else {
+        submitComposer();
+      }
+    }
+    invalidate();
+    return true;
+  }
+  if (popup.kind === "file") {
+    const cps = inputCp();
+    const start = Math.max(0, Math.min(popup.startCp, cps.length));
+    const replace = cpArr(item.accept);
+    cps.splice(start, state.cursor - start, ...replace);
+    state.input = cps.join("");
+    state.cursor = start + replace.length;
+    state.popup = null; state.menuSig = ""; state.menuIdx = 0;
+    invalidate();
+    return true;
+  }
+  return false;
+}
+
+// --------------------------------------------------------------- key input ---
+const keyState = { buf: "", escTimer: null };
+
+function readKeys(chunk) {
+  keyState.buf += chunk;
+  parseKeys(false);
+}
+function parseKeys(flush) {
+  if (keyState.escTimer) { clearTimeout(keyState.escTimer); keyState.escTimer = null; }
+  while (keyState.buf.length) {
+    const buf = keyState.buf;
+    // bracketed paste
+    if (buf.startsWith("\x1b[200~")) {
+      const end = buf.indexOf("\x1b[201~", 6);
+      if (end < 0) {
+        if (!flush) return;
+        const text = buf.slice(6);
+        keyState.buf = "";
+        handleKey({ name: "paste", text });
+        return;
+      }
+      const text = buf.slice(6, end);
+      keyState.buf = buf.slice(end + 6);
+      handleKey({ name: "paste", text });
+      continue;
+    }
+    if (buf[0] === "\x1b") {
+      if (buf.length === 1) {
+        if (!flush) {
+          keyState.escTimer = setTimeout(() => { keyState.escTimer = null; parseKeys(true); }, 28);
+          return;
+        }
+        keyState.buf = "";
+        handleKey({ name: "esc" });
+        return;
+      }
+      // Alt+Enter / Alt+newline
+      if (buf[1] === "\r" || buf[1] === "\n") {
+        keyState.buf = buf.slice(2);
+        handleKey({ name: "newline", alt: true });
+        continue;
+      }
+      const seq = /^\x1b(?:\[[0-9;?]*[A-Za-z~]|O[A-Za-z]|[^\x1b])/.exec(buf);
+      if (!seq) {
+        if (!flush && /^\x1b(?:\[[0-9;?]*|O)?$/.test(buf)) return;
+        keyState.buf = "";
+        handleKey({ name: "esc" });
+        continue;
+      }
+      const raw = seq[0];
+      if (raw.length === 2 && raw[1] !== "\r" && raw[1] !== "\n") {
+        // Lone ESC followed immediately by a printable: treat as Esc, keep char.
+        keyState.buf = buf.slice(1);
+        handleKey({ name: "esc" });
+        continue;
+      }
+      keyState.buf = buf.slice(raw.length);
+      handleKey(decodeEscape(raw));
+      continue;
+    }
+    const code = buf.charCodeAt(0);
+    if (code === 13) { keyState.buf = buf.slice(1); handleKey({ name: "enter" }); continue; }
+    if (code === 10) { keyState.buf = buf.slice(1); handleKey({ name: "newline", ctrl: true }); continue; }
+    if (code === 9) { keyState.buf = buf.slice(1); handleKey({ name: "tab" }); continue; }
+    if (code === 127 || code === 8) { keyState.buf = buf.slice(1); handleKey({ name: "backspace" }); continue; }
+    if (code < 32) {
+      keyState.buf = buf.slice(1);
+      const letter = String.fromCharCode(code + 96);
+      handleKey({ name: "ctrl+" + letter, ctrl: true, ch: letter });
+      continue;
+    }
+    const cp = buf.codePointAt(0);
+    const ch = String.fromCodePoint(cp);
+    keyState.buf = buf.slice(ch.length);
+    handleKey({ name: "char", ch });
+  }
+}
+function decodeEscape(raw) {
+  if (raw.startsWith("\x1bO")) {
+    const c = raw[2];
+    if (c === "P") return { name: "f1" };
+    if (c === "Q") return { name: "f2" };
+    if (c === "R") return { name: "f3" };
+    if (c === "S") return { name: "f4" };
+    if (c === "H") return { name: "home" };
+    if (c === "F") return { name: "end" };
+    return { name: "unknown" };
+  }
+  if (raw.startsWith("\x1b[")) {
+    const m = /^\x1b\[([0-9;?]*)([A-Za-z~])$/.exec(raw);
+    if (!m) return { name: "unknown" };
+    const params = m[1].split(";").filter(Boolean).map(Number);
+    const final = m[2];
+    const mod = params.length > 1 ? params[params.length - 1] : 1;
+    const ctrl = mod === 5 || mod === 6 || mod === 7 || mod === 8;
+    const alt = mod === 3 || mod === 4 || mod === 7 || mod === 8;
+    const shift = mod === 2 || mod === 4 || mod === 6 || mod === 8;
+    if (final === "A") return { name: "up", ctrl, alt, shift };
+    if (final === "B") return { name: "down", ctrl, alt, shift };
+    if (final === "C") return { name: "right", ctrl, alt, shift };
+    if (final === "D") return { name: "left", ctrl, alt, shift };
+    if (final === "H") return { name: "home", ctrl };
+    if (final === "F") return { name: "end", ctrl };
+    if (final === "Z") return { name: "shift+tab" };
+    if (final === "~") {
+      const n = params[0] || 0;
+      if (n === 1 || n === 7) return { name: "home" };
+      if (n === 4 || n === 8) return { name: "end" };
+      if (n === 3) return { name: "delete" };
+      if (n === 5) return { name: "pgup" };
+      if (n === 6) return { name: "pgdn" };
+      if (n === 11) return { name: "f1" };
+      if (n === 12) return { name: "f2" };
+      if (n === 13) return { name: "f3" };
+      if (n === 14) return { name: "f4" };
+      return { name: "unknown" };
+    }
+    return { name: "unknown" };
+  }
+  // ESC + printable => alt+key
+  const ch = raw.slice(1);
+  return { name: "char", ch, alt: true };
+}
+
+function clearPopupState() {
+  state.popup = null; state.menuSig = ""; state.menuIdx = 0;
+}
+function inputLineInfo() {
+  const cps = inputCp();
+  const before = cps.slice(0, state.cursor);
+  const after = cps.slice(state.cursor);
+  const beforeStr = before.join("");
+  const afterStr = after.join("");
+  const lineStart = beforeStr.lastIndexOf("\n") + 1;
+  const beforeLines = beforeStr.split("\n");
+  const line = beforeLines.length - 1;
+  const col = cpArr(beforeLines[line] || "").length;
+  const nextNl = afterStr.indexOf("\n");
+  const lineLen = cpArr(nextNl >= 0 ? afterStr.slice(0, nextNl) : afterStr).length;
+  return { cps, line, col, lineStart, lineLen, beforeStr, afterStr };
+}
+function moveVertical(dir) {
+  const info = inputLineInfo();
+  const lines = state.input.split("\n");
+  const target = info.line + dir;
+  if (target >= 0 && target < lines.length) {
+    let pos = 0;
+    for (let i = 0; i < target; i++) pos += cpArr(lines[i]).length + 1;
+    pos += Math.min(info.col, cpArr(lines[target]).length);
+    state.cursor = pos;
+    invalidate();
+    return;
+  }
+  if (dir < 0) historyStep(-1);
+  else historyStep(1);
+}
+function historyStep(dir) {
+  if (!state.history.length) return;
+  if (state.histIdx === -1) {
+    if (dir > 0) return;
+    state.histDraft = state.input;
+    state.histIdx = state.history.length - 1;
+  } else {
+    state.histIdx += dir;
+    if (state.histIdx < 0) state.histIdx = 0;
+    if (state.histIdx >= state.history.length) {
+      state.histIdx = -1;
+      state.input = state.histDraft || "";
+      state.cursor = inputCp().length;
       invalidate();
-    } else if (sawError) {
-      pushMessage("error", "refused: " + sawError.replace(/\s+/g, " ").slice(0, 260));
-    } else if (code !== 0) {
-      const last = stripAnsi(errBuf).split("\n").map((l) => l.trim()).filter(Boolean).slice(-1)[0] || "";
-      pushMessage("error", "engine exited " + code + (last ? " — " + last.slice(0, 200) : ""));
-    } else if (!gotText) {
-      pushMessage("system", "(empty response)");
+      return;
     }
+  }
+  state.input = state.history[state.histIdx] || "";
+  state.cursor = inputCp().length;
+  state.dismissSig = "";
+  clearPopupState();
+  invalidate();
+}
+function moveWord(dir) {
+  const cps = inputCp();
+  let i = state.cursor;
+  const isWord = (c) => c && !/\s/.test(c);
+  if (dir < 0) {
+    while (i > 0 && !isWord(cps[i - 1])) i--;
+    while (i > 0 && isWord(cps[i - 1])) i--;
+  } else {
+    while (i < cps.length && isWord(cps[i])) i++;
+    while (i < cps.length && !isWord(cps[i])) i++;
+  }
+  state.cursor = i;
+  invalidate();
+}
+function deleteWordBack() {
+  const cps = inputCp();
+  let i = state.cursor;
+  while (i > 0 && /\s/.test(cps[i - 1])) i--;
+  while (i > 0 && !/\s/.test(cps[i - 1])) i--;
+  cps.splice(i, state.cursor - i);
+  state.input = cps.join("");
+  state.cursor = i;
+  invalidate();
+}
+
+function openPalette() {
+  const items = COMMANDS.map((c) => ({
+    label: "/" + c.name,
+    hint: c.args || "",
+    desc: c.desc,
+    run: () => executeCommand(c.name, ""),
+  }));
+  items.push(
+    { label: "Switch capability slot", hint: "slot", desc: "Pick one of five slots", run: () => openSlotPicker() },
+    { label: "Switch agent mode", hint: "mode", desc: "BUILD or PLAN", run: () => openModePicker() },
+    { label: "Switch palette theme", hint: "theme", desc: "blood / crimson / ember / paper", run: () => openThemePicker() },
+    { label: "Toggle thinking blocks", hint: "view", desc: "Expand or collapse reasoning", run: () => executeCommand("thinking", "") },
+    { label: "Toggle Swarm Board", hint: "view", desc: "Inspect tools and subagents", run: () => { state.view = state.view === "board" ? "transcript" : "board"; invalidate(); } },
+    { label: "Open session picker", hint: "resume", desc: "Switch to a previous session", run: () => openSessionPicker() },
+    { label: "Open checkpoint picker", hint: "rewind", desc: "Restore working tree to a past turn", run: () => openCheckpointPicker() },
+    { label: "Open git diff", hint: "git", desc: "View current diff", run: () => openDiffOverlay() },
+    { label: "Open keymap", hint: "help", desc: "Keyboard shortcuts", run: () => executeCommand("keymap", "") },
+  );
+  openPicker({
+    title: "COMMAND PALETTE",
+    subtitle: "Type to filter — Enter to run",
+    items,
+    onPick: (it) => { if (typeof it.run === "function") it.run(); },
+    allowFilter: true,
   });
 }
 
-// ----------------------------------------------------------------- commands ---
-const HELP = [
-  "/help              show this help",
-  "/slots             list the 5 capability slots",
-  "/model [slot]      switch slot (scribe, oracle, senate, muse, courier)",
-  "/new               start a fresh session",
-  "/clear             clear the transcript",
-  "/quit              leave the slab",
-].join("\n");
-
-function handleSubmit() {
-  const text = state.input.trim();
-  state.input = "";
-  state.cursor = 0;
-  if (!text) return;
-  if (state.history[state.history.length - 1] !== text) state.history.push(text);
-  state.histIdx = -1;
-
-  if (text === "/quit" || text === "/exit") { shutdown(); return; }
-  if (text === "/help") { pushMessage("system", HELP); return; }
-  if (text === "/clear") { state.messages = []; state.scroll = 0; invalidate(); return; }
-  if (text === "/new") {
-    state.sessionID = null;
-    state.messages = [];
-    pushMessage("system", "new session opened on the slab.");
+function resolveApprove(idx) {
+  const ov = state.overlay;
+  if (!ov || ov.kind !== "approve") return;
+  state.overlay = null;
+  if (idx === 0) { runLocalShell(ov.cmd); return; }
+  if (idx === 1) {
+    state.alwaysAllowShell = true;
+    savePrefs();
+    note("shell commands auto-approved for this session");
+    runLocalShell(ov.cmd);
     return;
   }
-  if (text === "/slots") {
-    pushMessage(
-      "system",
-      SLOTS.map((s, i) => (i === state.slotIdx ? "▸ " : "  ") + s.label.padEnd(9) + " — " + s.capability + " · " + s.tagline).join("\n")
-    );
-    return;
-  }
-  if (text.startsWith("/model")) {
-    const arg = text.slice(6).trim().toLowerCase();
-    if (!arg) {
-      state.slotIdx = (state.slotIdx + 1) % SLOTS.length;
-    } else {
-      const idx = SLOTS.findIndex((s) => s.id === arg || s.label.toLowerCase() === arg);
-      if (idx < 0) {
-        pushMessage("error", "unknown slot. use: scribe, oracle, senate, muse, courier");
-        return;
-      }
-      state.slotIdx = idx;
-    }
-    const s = SLOTS[state.slotIdx];
-    pushMessage("system", "slot → " + s.label + " · " + s.capability);
-    return;
-  }
-  if (text.startsWith("/")) {
-    pushMessage("error", "unknown command. /help for the list.");
-    return;
-  }
-  pushMessage("user", text);
-  runEngine(text);
+  addItem({ kind: "system", text: "shell command denied." });
 }
 
-// -------------------------------------------------------------------- input ---
-let rawSetup = false;
-function setupInput() {
-  if (rawSetup || !process.stdin.isTTY) return;
-  rawSetup = true;
-  process.stdin.setRawMode(true);
-  process.stdin.resume();
-  process.stdin.setEncoding("utf8");
-
-  let escBuf = "";
-  process.stdin.on("data", (data) => {
-    let i = 0;
-    if (escBuf) { data = escBuf + data; escBuf = ""; }
-    while (i < data.length) {
-      const rest = data.slice(i);
-      const ch = data[i];
-      const code = data.charCodeAt(i);
-
-      if (code === 3) { shutdown(); return; } // Ctrl+C
-      if (code === 4) { // Ctrl+D
-        if (state.input) { state.input = ""; state.cursor = 0; invalidate(); }
-        else shutdown();
-        return;
+function handleOverlayKey(ev) {
+  const ov = state.overlay;
+  if (!ov) return;
+  if (ov.kind === "pager") {
+    const page = Math.max(4, state.rows - 10);
+    if (ev.name === "esc" || ev.name === "char" && ev.ch === "q") { state.overlay = null; invalidate(); }
+    else if (ev.name === "up" || ev.name === "char" && ev.ch === "k") { ov.scroll = Math.max(0, ov.scroll - 1); invalidate(); }
+    else if (ev.name === "down" || ev.name === "char" && ev.ch === "j") { ov.scroll += 1; invalidate(); }
+    else if (ev.name === "pgup") { ov.scroll = Math.max(0, ov.scroll - page); invalidate(); }
+    else if (ev.name === "pgdn") { ov.scroll += page; invalidate(); }
+    else if (ev.name === "home") { ov.scroll = 0; invalidate(); }
+    else if (ev.name === "end") { ov.scroll = 99999; invalidate(); }
+    return;
+  }
+  if (ov.kind === "picker") {
+    const list = filteredItems(ov);
+    if (ev.name === "esc") { state.overlay = null; invalidate(); return; }
+    if (ev.name === "up") { pickerMove(ov, -1); return; }
+    if (ev.name === "down" || ev.name === "tab") { pickerMove(ov, 1); return; }
+    if (ev.name === "pgup") { pickerMove(ov, -Math.max(3, (state.rows - 12))); return; }
+    if (ev.name === "pgdn") { pickerMove(ov, Math.max(3, (state.rows - 12))); return; }
+    if (ev.name === "enter") { pickerPick(ov); return; }
+    if (ev.name === "backspace") {
+      if (ov.allowFilter && ov.query) {
+        ov.query = cpArr(ov.query).slice(0, -1).join("");
+        ov.idx = 0; invalidate();
       }
+      return;
+    }
+    if (ev.name === "ctrl+u") { ov.query = ""; ov.idx = 0; invalidate(); return; }
+    if (ev.name === "char" && !ev.ctrl && !ev.alt && ov.allowFilter) {
+      ov.query += ev.ch;
+      ov.idx = 0;
+      invalidate();
+      return;
+    }
+    return;
+  }
+  if (ov.kind === "confirm") {
+    if (ev.name === "esc" || (ev.name === "char" && ev.ch === "n")) { state.overlay = null; invalidate(); return; }
+    if (ev.name === "left" || ev.name === "right" || ev.name === "tab") { ov.idx = ov.idx ? 0 : 1; invalidate(); return; }
+    if (ev.name === "char" && ev.ch === "y") { const fn = ov.onYes; state.overlay = null; if (fn) fn(); return; }
+    if (ev.name === "enter") {
+      if (ov.idx === 0) { const fn = ov.onYes; state.overlay = null; if (fn) fn(); }
+      else { state.overlay = null; invalidate(); }
+      return;
+    }
+    return;
+  }
+  if (ov.kind === "approve") {
+    if (ev.name === "esc") { state.overlay = null; addItem({ kind: "system", text: "shell command denied." }); return; }
+    if (ev.name === "left" || ev.name === "up") { ov.idx = (ov.idx + 2) % 3; invalidate(); return; }
+    if (ev.name === "right" || ev.name === "down" || ev.name === "tab") { ov.idx = (ov.idx + 1) % 3; invalidate(); return; }
+    if (ev.name === "char" && ev.ch === "y") { resolveApprove(0); return; }
+    if (ev.name === "char" && ev.ch === "n") { resolveApprove(2); return; }
+    if (ev.name === "enter") { resolveApprove(ov.idx); return; }
+    return;
+  }
+}
 
-      // escape sequences
-      if (ch === "\x1b") {
-        const seq = /^\x1b(\[[0-9;?]*[A-Za-z~]|O[A-Za-z])/.exec(rest);
-        if (!seq) {
-          if (rest.length === 1) { escBuf = rest; return; }
-          i += 1;
+function handleLeaderKey(ev) {
+  state.prefix = null;
+  if (state.prefixTimer) { clearTimeout(state.prefixTimer); state.prefixTimer = null; }
+  const k = (ev.ch || "").toLowerCase();
+  if (k === "m") openSlotPicker();
+  else if (k === "l" || k === "o") openSessionPicker();
+  else if (k === "n") newSession();
+  else if (k === "d") openDiffOverlay();
+  else if (k === "t") { themeCycle(1); note("theme → " + T.label); }
+  else if (k === "h") executeCommand("thinking", "");
+  else if (k === "b") { state.view = state.view === "board" ? "transcript" : "board"; invalidate(); }
+  else if (k === "u") openCheckpointPicker();
+  else if (k === "k" || k === "?") executeCommand("keymap", "");
+  else if (k === "e") exportTranscript();
+  else if (k === "a") openModePicker();
+  else if (k === "p") openPalette();
+  else note("unknown chord — Ctrl+X k for keymap", 1500);
+}
+
+function handleKey(ev) {
+  if (!ev || ev.name === "unknown") return;
+  if (ev.name === "paste") {
+    if (state.overlay) return;
+    insertText(ev.text);
+    return;
+  }
+  if (ev.name === "ctrl+c") {
+    if (state.overlay) { state.overlay = null; invalidate(); return; }
+    if (Date.now() - state.exitArmed < 1300) { shutdown(); return; }
+    state.exitArmed = Date.now();
+    if (state.busy) cancelEngine(true);
+    if (state.input) { state.input = ""; state.cursor = 0; clearPopupState(); }
+    note("press Ctrl+C again to leave the slab");
+    return;
+  }
+  if (state.overlay) { handleOverlayKey(ev); return; }
+  if (state.prefix === "x") { handleLeaderKey(ev); return; }
+  if (ev.name === "ctrl+x") {
+    state.prefix = "x";
+    if (state.prefixTimer) clearTimeout(state.prefixTimer);
+    state.prefixTimer = setTimeout(() => { state.prefix = null; state.prefixTimer = null; invalidate(); }, 1800);
+    note("Ctrl+X … m slot · l sessions · n new · d diff · t theme · h thinking · b board · u undo");
+    return;
+  }
+  if (ev.name === "f1") { executeCommand("help", ""); return; }
+  if (ev.name === "f2") { state.view = "transcript"; invalidate(); return; }
+  if (ev.name === "f3") { state.view = "board"; invalidate(); return; }
+  if (ev.name === "f4") { openDiffOverlay(); return; }
+  if (ev.name === "ctrl+p") { openPalette(); return; }
+  if (ev.name === "ctrl+o") { openSessionPicker(); return; }
+  if (ev.name === "ctrl+t") { themeCycle(1); note("theme → " + T.label); return; }
+  if (ev.name === "ctrl+b") { state.view = state.view === "board" ? "transcript" : "board"; invalidate(); return; }
+  if (ev.name === "ctrl+l") { state.forceFull = true; invalidate(); return; }
+  if (ev.name === "ctrl+d") {
+    if (state.input) {
+      const cps = inputCp();
+      if (state.cursor < cps.length) { cps.splice(state.cursor, 1); state.input = cps.join(""); invalidate(); }
+    } else shutdown();
+    return;
+  }
+  if (ev.name === "shift+tab") { setMode(state.modeIdx + MODES.length - 1); return; }
+
+  computePopup();
+  if (ev.name === "tab") {
+    if (state.popup) { acceptPopup(false); return; }
+    setSlot(state.slotIdx + 1);
+    return;
+  }
+  if (ev.name === "up") {
+    if (state.popup) { state.menuIdx = (state.menuIdx + state.popup.items.length - 1) % state.popup.items.length; invalidate(); return; }
+    moveVertical(-1); return;
+  }
+  if (ev.name === "down") {
+    if (state.popup) { state.menuIdx = (state.menuIdx + 1) % state.popup.items.length; invalidate(); return; }
+    moveVertical(1); return;
+  }
+  if (ev.name === "enter") {
+    if (state.popup) { acceptPopup(true); return; }
+    submitComposer(); return;
+  }
+  if (ev.name === "newline" || ev.name === "ctrl+j") { insertText("\n"); return; }
+  if (ev.name === "esc") {
+    if (state.popup) { state.dismissSig = state.popup.sig || state.menuSig; clearPopupState(); invalidate(); return; }
+    if (state.busy) { cancelEngine(); return; }
+    if (state.input) { state.input = ""; state.cursor = 0; clearPopupState(); invalidate(); return; }
+    if (state.view !== "transcript") { state.view = "transcript"; invalidate(); return; }
+    if (state.scroll) { state.scroll = 0; invalidate(); }
+    return;
+  }
+  if (ev.name === "backspace") {
+    const cps = inputCp();
+    if (state.cursor > 0) { cps.splice(state.cursor - 1, 1); state.input = cps.join(""); state.cursor--; invalidate(); }
+    return;
+  }
+  if (ev.name === "delete") {
+    const cps = inputCp();
+    if (state.cursor < cps.length) { cps.splice(state.cursor, 1); state.input = cps.join(""); invalidate(); }
+    return;
+  }
+  if (ev.name === "left") { if (ev.ctrl || ev.alt) moveWord(-1); else { state.cursor = Math.max(0, state.cursor - 1); invalidate(); } return; }
+  if (ev.name === "right") { if (ev.ctrl || ev.alt) moveWord(1); else { state.cursor = Math.min(inputCp().length, state.cursor + 1); invalidate(); } return; }
+  if (ev.name === "home" || ev.name === "ctrl+a") { state.cursor = 0; invalidate(); return; }
+  if (ev.name === "end" || ev.name === "ctrl+e") { state.cursor = inputCp().length; invalidate(); return; }
+  if (ev.name === "pgup") { state.scroll += Math.max(4, Math.floor((state.rows - 12) / 2)); invalidate(); return; }
+  if (ev.name === "pgdn") { state.scroll = Math.max(0, state.scroll - Math.max(4, Math.floor((state.rows - 12) / 2))); invalidate(); return; }
+  if (ev.name === "ctrl+u") {
+    const cps = inputCp();
+    const before = cps.slice(0, state.cursor).join("");
+    const lineStart = before.lastIndexOf("\n") + 1;
+    cps.splice(lineStart, state.cursor - lineStart);
+    state.input = cps.join(""); state.cursor = lineStart; invalidate(); return;
+  }
+  if (ev.name === "ctrl+k") {
+    const cps = inputCp();
+    cps.splice(state.cursor);
+    state.input = cps.join(""); invalidate(); return;
+  }
+  if (ev.name === "ctrl+w") { deleteWordBack(); return; }
+  if (ev.name === "char") {
+    if (ev.ctrl) return;
+    insertText(ev.ch);
+    return;
+  }
+}
+
+// ------------------------------------------------------------------ render ---
+class Grid {
+  constructor(cols, rows) {
+    this.cols = cols; this.rows = rows;
+    this.ch = new Array(cols * rows).fill(" ");
+    this.st = new Array(cols * rows).fill(T.s("dim", "obs"));
+  }
+  fill(x, y, w, h, style) {
+    const x0 = Math.max(0, x), y0 = Math.max(0, y);
+    const x1 = Math.min(this.cols, x + w), y1 = Math.min(this.rows, y + h);
+    for (let yy = y0; yy < y1; yy++) {
+      for (let xx = x0; xx < x1; xx++) {
+        const i = yy * this.cols + xx;
+        this.ch[i] = " ";
+        this.st[i] = style;
+      }
+    }
+  }
+  set(x, y, ch, style) {
+    if (x < 0 || y < 0 || x >= this.cols || y >= this.rows) return;
+    const i = y * this.cols + x;
+    this.ch[i] = ch;
+    this.st[i] = style;
+  }
+  put(x, y, text, style, maxW) {
+    if (y < 0 || y >= this.rows) return 0;
+    const limit = maxW == null ? this.cols - x : Math.min(maxW, this.cols - x);
+    if (limit <= 0) return 0;
+    let used = 0;
+    for (const ch of String(text == null ? "" : text)) {
+      const cw = charWidth(ch);
+      if (cw === 0) {
+        // combining mark: attach to previous cell when possible
+        if (x + used - 1 >= 0 && x + used - 1 < this.cols) {
+          const pi = y * this.cols + x + used - 1;
+          this.ch[pi] += ch;
+        }
+        continue;
+      }
+      if (used + cw > limit) break;
+      const cx = x + used;
+      if (cx < 0) { used += cw; continue; }
+      if (cx < this.cols) {
+        const i = y * this.cols + cx;
+        this.ch[i] = ch;
+        this.st[i] = style;
+        if (cw === 2 && cx + 1 < this.cols) {
+          this.ch[i + 1] = "";
+          this.st[i + 1] = style;
+        }
+      }
+      used += cw;
+    }
+    return used;
+  }
+  line(y) {
+    if (y < 0 || y >= this.rows) return "";
+    let out = "";
+    let lastSt = null;
+    for (let x = 0; x < this.cols; x++) {
+      const i = y * this.cols + x;
+      const ch = this.ch[i];
+      if (ch === "") continue;
+      const st = this.st[i];
+      if (st !== lastSt) { out += st; lastSt = st; }
+      out += ch;
+    }
+    out += RESET;
+    return out;
+  }
+}
+
+function drawPanel(g, x, y, w, h, opts) {
+  if (w < 2 || h < 2) return;
+  opts = opts || {};
+  const border = T.s(opts.accent ? "accent" : "faint", "obs");
+  const bg = T.s("dim", "obs");
+  g.fill(x, y, w, h, bg);
+  g.put(x, y, "┌" + "─".repeat(Math.max(0, w - 2)) + "┐", border);
+  g.put(x, y + h - 1, "└" + "─".repeat(Math.max(0, w - 2)) + "┘", border);
+  for (let r = 1; r < h - 1; r++) {
+    g.put(x, y + r, "│", border);
+    g.put(x + w - 1, y + r, "│", border);
+  }
+  if (opts.title) {
+    const t = " " + opts.title + " ";
+    g.put(x + 1, y, "┤", border);
+    g.put(x + 2, y, t, T.s(opts.accent ? "accent" : "bone", "obs", "b"));
+  }
+  if (opts.right) {
+    const rt = " " + opts.right + " ";
+    const rw = Math.min(strWidth(rt), Math.max(0, w - 4));
+    const clipRt = clipPlain(rt, rw, "");
+    g.put(x + w - 1 - strWidth(clipRt), y, clipRt, T.s("muted", "obs"));
+  }
+  if (opts.bottomLeft) {
+    const bt = " " + opts.bottomLeft + " ";
+    g.put(x + 2, y + h - 1, clipPlain(bt, Math.max(0, w - 4)), T.s("muted", "obs"));
+  }
+  if (opts.bottomRight) {
+    const bt = " " + opts.bottomRight + " ";
+    const bw = Math.max(0, w - 4);
+    const clipBt = clipPlain(bt, bw, "");
+    g.put(x + w - 2 - strWidth(clipBt), y + h - 1, clipBt, T.s("faint", "obs"));
+  }
+}
+
+function span(text, fg, bg, attr) { return { t: String(text == null ? "" : text), st: T.s(fg || "bone", bg || "obs", attr || "") }; }
+function lineWidth(spans) { let w = 0; for (const s of spans) w += strWidth(s.t); return w; }
+function padSpans(spans, width, style) {
+  const out = spans.slice();
+  const w = lineWidth(out);
+  if (w < width) out.push({ t: " ".repeat(width - w), st: style });
+  return out;
+}
+
+function wrapSpans(spans, width) {
+  const maxW = Math.max(2, width);
+  const lines = [];
+  let cur = [], curW = 0;
+  const pushLine = () => { lines.push(cur); cur = []; curW = 0; };
+  const append = (t, st) => {
+    if (!t) return;
+    const last = cur[cur.length - 1];
+    if (last && last.st === st) last.t += t;
+    else cur.push({ t, st });
+    curW += strWidth(t);
+  };
+  for (const sp of spans) {
+    const st = sp.st;
+    const parts = String(sp.t).split("\n");
+    parts.forEach((part, pi) => {
+      if (pi > 0) pushLine();
+      if (!part) return;
+      // split into words + whitespace to wrap cleanly
+      const tokens = part.split(/(\s+)/);
+      for (const tok of tokens) {
+        if (!tok) continue;
+        const tw = strWidth(tok);
+        if (/^\s+$/.test(tok)) {
+          if (curW === 0) continue;
+          if (curW + 1 > maxW) { pushLine(); continue; }
+          append(" ", st);
           continue;
         }
-        const s = seq[0];
-        i += s.length;
-        if (s === "\x1b[A") { // up
-          if (state.history.length) {
-            state.histIdx = state.histIdx < 0 ? state.history.length - 1 : Math.max(0, state.histIdx - 1);
-            state.input = state.history[state.histIdx] || "";
-            state.cursor = [...state.input].length;
-            invalidate();
+        if (curW + tw > maxW && curW > 0) pushLine();
+        if (tw > maxW) {
+          let buf = "", bw = 0;
+          for (const ch of tok) {
+            const cw = charWidth(ch) || 1;
+            if (curW + bw + cw > maxW && (curW + bw) > 0) {
+              if (buf) { append(buf, st); buf = ""; bw = 0; }
+              pushLine();
+            }
+            buf += ch; bw += cw;
           }
-        } else if (s === "\x1b[B") { // down
-          if (state.histIdx >= 0) {
-            state.histIdx++;
-            if (state.histIdx >= state.history.length) { state.histIdx = -1; state.input = ""; }
-            else state.input = state.history[state.histIdx] || "";
-            state.cursor = [...state.input].length;
-            invalidate();
-          }
-        } else if (s === "\x1b[C") {
-          state.cursor = Math.min([...state.input].length, state.cursor + 1);
-          invalidate();
-        } else if (s === "\x1b[D") {
-          state.cursor = Math.max(0, state.cursor - 1);
-          invalidate();
-        } else if (s === "\x1b[H" || s === "\x1b[1~") {
-          state.cursor = 0; invalidate();
-        } else if (s === "\x1b[F" || s === "\x1b[4~") {
-          state.cursor = [...state.input].length; invalidate();
-        } else if (s === "\x1b[3~") { // delete
-          const cp = [...state.input];
-          if (state.cursor < cp.length) { cp.splice(state.cursor, 1); state.input = cp.join(""); invalidate(); }
-        } else if (s === "\x1b[5~" || s === "\x1b[6~") {
-          state.scroll = Math.max(0, state.scroll + (s === "\x1b[5~" ? 6 : -6));
-          invalidate();
-        } else if (s === "\x1b[Z") { // shift-tab cycles slot backwards
-          state.slotIdx = (state.slotIdx + SLOTS.length - 1) % SLOTS.length;
-          invalidate();
+          if (buf) append(buf, st);
+        } else {
+          append(tok, st);
         }
-        continue;
       }
-
-      // paste chunks arrive as multiple chars without escape; process char by char
-      i += 1;
-
-      if (ch === "\r" || ch === "\n") {
-        if (!state.busy) handleSubmit();
-        invalidate();
-        continue;
-      }
-      if (code === 127 || code === 8) {
-        const cp = [...state.input];
-        if (state.cursor > 0) {
-          cp.splice(state.cursor - 1, 1);
-          state.input = cp.join("");
-          state.cursor -= 1;
-          invalidate();
-        }
-        continue;
-      }
-      if (code === 9) { // tab cycles slot
-        state.slotIdx = (state.slotIdx + 1) % SLOTS.length;
-        invalidate();
-        continue;
-      }
-      if (code === 21) { // ctrl+u
-        const cp = [...state.input];
-        state.input = cp.slice(state.cursor).join("");
-        state.cursor = 0;
-        invalidate();
-        continue;
-      }
-      if (code === 12) { invalidate(); continue; }
-      if (code === 1) { state.cursor = 0; invalidate(); continue; } // ctrl+a
-      if (code === 5) { state.cursor = [...state.input].length; invalidate(); continue; } // ctrl+e
-      if (code < 32) continue;
-
-      const cp = [...state.input];
-      cp.splice(state.cursor, 0, ch);
-      state.input = cp.join("");
-      state.cursor += 1;
-      invalidate();
-    }
-  });
+    });
+  }
+  pushLine();
+  return lines.length ? lines : [[]];
 }
 
-// ------------------------------------------------------------------ process ---
+// ------------------------------------------------------------------ markdown ---
+function inlineSpans(text, baseFg, baseBg, baseAttr) {
+  const clean = stripAnsi(String(text == null ? "" : text)).replace(/\t/g, "  ");
+  const fg = baseFg || "bone";
+  const bg = baseBg || "obs";
+  const attr = baseAttr || "";
+  const out = [];
+  const re = /(\*\*[^*]+\*\*|`[^`]+`|\*[^*\n]+\*|\[[^\]]+\]\([^)]+\))/g;
+  let last = 0, m;
+  while ((m = re.exec(clean))) {
+    if (m.index > last) out.push(span(clean.slice(last, m.index), fg, bg, attr));
+    const tok = m[0];
+    if (tok.startsWith("**")) out.push(span(tok.slice(2, -2), "bone", bg, "b"));
+    else if (tok.startsWith("`")) out.push(span(tok.slice(1, -1), "accent", "obs3", "b"));
+    else if (tok.startsWith("*")) out.push(span(tok.slice(1, -1), fg, bg, attr + "i"));
+    else {
+      const mm = /^\[([^\]]+)\]\(([^)]+)\)$/.exec(tok);
+      if (mm) {
+        out.push(span(mm[1], "bone", bg, "u"));
+        out.push(span(" " + mm[2], "muted", bg));
+      } else out.push(span(tok, fg, bg, attr));
+    }
+    last = m.index + tok.length;
+  }
+  if (last < clean.length) out.push(span(clean.slice(last), fg, bg, attr));
+  return out.length ? out : [span("", fg, bg, attr)];
+}
+
+function markdownLines(text, width, baseFg) {
+  const src = stripAnsi(String(text == null ? "" : text)).replace(/\r/g, "").split("\n");
+  const out = [];
+  let inCode = false;
+  for (const raw of src) {
+    if (/^\s*```/.test(raw)) { inCode = !inCode; continue; }
+    if (inCode) {
+      const wrapped = wrapSpans([span(raw || " ", "dim", "obs2")], width);
+      for (const ln of wrapped) out.push(padSpans(ln, width, T.s("dim", "obs2")));
+      continue;
+    }
+    if (!raw.trim()) { out.push([]); continue; }
+    if (/^\s*(?:---|\*\*\*|___)\s*$/.test(raw)) {
+      out.push([span("─".repeat(Math.max(4, width - 2)), "faint", "obs")]);
+      continue;
+    }
+    const heading = /^(#{1,6})\s+(.*)$/.exec(raw);
+    const bullet = /^(\s*)(?:[-*+]|\d+[.)])\s+(.*)$/.exec(raw);
+    const quote = /^\s*>\s?(.*)$/.exec(raw);
+    let spans;
+    if (heading) {
+      spans = [span("▰ ", "accent", "obs", "b"), ...inlineSpans(heading[2], "bone", "obs", "b")];
+    } else if (bullet) {
+      spans = [span("  • ", "accent", "obs", "b"), ...inlineSpans(bullet[2], baseFg || "bone", "obs")];
+    } else if (quote) {
+      spans = [span("  ┊ ", "accent", "obs"), ...inlineSpans(quote[1], "muted", "obs", "i")];
+    } else {
+      spans = inlineSpans(raw, baseFg || "bone", "obs");
+    }
+    for (const ln of wrapSpans(spans, width)) out.push(ln);
+  }
+  return out;
+}
+
+// -------------------------------------------------------------- transcript ---
+function toolCardLines(item, width) {
+  const w = Math.max(16, width);
+  const bg = "obs2";
+  const rows = [];
+  const add = (spans) => rows.push(padSpans(spans, w, T.s("dim", bg)));
+  const status = item.status || "completed";
+  const stColor = status === "completed" ? "ok" : status === "running" || status === "pending" ? "accent" : "warn";
+  const statusMark = status === "completed" ? "●" : status === "running" || status === "pending" ? "◌" : "✕";
+  const dur = item.ms ? " · " + fmtDur(item.ms) : "";
+  const titleSpans = [
+    span("▌ ", "accent", bg, "b"),
+    span("⚙ ", "accent", bg, "b"),
+    span(item.name || "tool", "bone", bg, "b"),
+    span("  " + statusMark + " " + status, stColor, bg, "b"),
+    span(dur, "muted", bg),
+    span(item.exit != null && item.exit !== 0 ? " · exit " + item.exit : "", "warn", bg),
+  ];
+  add(titleSpans);
+  const input = stripAnsi(String(item.input || "")).replace(/\r/g, "").trim();
+  if (input) {
+    const inLines = [];
+    for (const ln of input.split("\n").slice(0, 4)) inLines.push(ln);
+    const wrapped = [];
+    for (const ln of inLines) for (const part of wrapSpans([span(ln, "dim", bg)], Math.max(8, w - 5))) wrapped.push(part);
+    let first = true;
+    for (const part of wrapped.slice(0, 5)) {
+      add([span("▌ ", "accent", bg), span(first ? "  $ " : "    ", "accentDeep", bg, "b"), ...part]);
+      first = false;
+    }
+  }
+  let output = stripAnsi(String(item.output || "")).replace(/\r/g, "");
+  if (output.trim()) {
+    const outLines = output.split("\n");
+    while (outLines.length && !outLines[outLines.length - 1].trim()) outLines.pop();
+    const maxOut = status === "running" ? 6 : 12;
+    const slice = outLines.length > maxOut ? outLines.slice(-maxOut) : outLines;
+    let shown = 0;
+    for (const ln of slice) {
+      if (shown >= 14) break;
+      let fg = "dim";
+      if (/^(diff --git|index |--- |\+\+\+ )/.test(ln)) fg = "muted";
+      else if (/^@@/.test(ln)) fg = "accent";
+      else if (/^\+/.test(ln)) fg = "ok";
+      else if (/^-/.test(ln)) fg = "accent";
+      const wrapped = wrapSpans([span(ln, fg, bg)], Math.max(8, w - 4));
+      for (const part of wrapped) {
+        if (shown >= 14) break;
+        add([span("▌ ", "accentDeep", bg), span("  ", "faint", bg), ...part]);
+        shown++;
+      }
+    }
+    if (outLines.length > maxOut) add([span("▌ ", "accentDeep", bg), span("  … +" + (outLines.length - maxOut) + " earlier line(s)", "muted", bg, "i")]);
+  } else if (status === "running") {
+    add([span("▌ ", "accentDeep", bg), span("  working…", "muted", bg, "i")]);
+  }
+  rows.push([]);
+  return rows;
+}
+
+function splashLines(width) {
+  const w = Math.max(30, width);
+  const rows = [];
+  const push = (spans) => rows.push(spans);
+  push([]);
+  push([span("  ▰▰▰  ", "accent", "obs", "b"), span("M O R G U E", "bone", "obs", "b"), span("   " + TAGLINE, "muted", "obs", "i")]);
+  push([span("  " + "─".repeat(Math.min(w - 4, 68)), "line", "obs")]);
+  push([span("  Slab awake. ", "bone", "obs", "b"), span("Type a message, or / commands.", "muted", "obs")]);
+  push([]);
+  push([span("  CAPABILITY SLOTS", "faint", "obs", "b")]);
+  SLOTS.forEach((s, i) => {
+    const active = i === state.slotIdx;
+    push([
+      span(active ? "  ▸ " : "    ", active ? "accent" : "faint", "obs", "b"),
+      span(active ? " " + s.label + " " : s.label.padEnd(8), active ? "white" : "bone", active ? "accent" : "obs", "b"),
+      span("  " + s.cap, active ? "dim" : "muted", "obs"),
+      span(" — " + s.tag, "faint", "obs", "i"),
+    ]);
+  });
+  push([]);
+  push([span("  DRIVE IT", "faint", "obs", "b")]);
+  push([span("  /commands", "accent", "obs"), span("  ", "faint", "obs"), span("@ file", "accent", "obs"), span("  ", "faint", "obs"), span("! shell", "accent", "obs"), span("  ", "faint", "obs"), span("Ctrl+P palette", "dim", "obs")]);
+  push([span("  Shift+Tab mode", "dim", "obs"), span("  ", "faint", "obs"), span("Ctrl+X leader", "dim", "obs"), span("  ", "faint", "obs"), span("F3 board", "dim", "obs"), span("  ", "faint", "obs"), span("F4 diff", "dim", "obs")]);
+  push([]);
+  push([span("  " + (state.git.repo ? "git " + state.git.branch + " · " + state.git.dirty + " changed" : "no git worktree"), "faint", "obs"), span("   " + state.cwd, "faint", "obs")]);
+  return rows;
+}
+
+function buildTranscriptLines(width) {
+  const rows = [];
+  const push = (spans) => rows.push(spans);
+  if (!state.items.length) return splashLines(width);
+  const gutter = (ln, fg) => [span("  " + (fg === "accent" ? "▌ " : "│ "), fg || "faint", "obs"), ...ln];
+  const bodyW = Math.max(10, width - 4);
+  for (const item of state.items) {
+    if (item.kind === "user") {
+      push([]);
+      push([
+        span("  ", "faint", "obs"),
+        span(" YOU ", "white", "accent", "b"),
+        span("  " + fmtClock(new Date(item.ts || Date.now())), "faint", "obs"),
+      ]);
+      const lines = wrapSpans([span(stripAnsi(item.text || ""), "bone", "obs")], bodyW);
+      for (const ln of lines) push(gutter(ln, "accent"));
+    } else if (item.kind === "assistant") {
+      push([]);
+      const head = [
+        span("  ", "faint", "obs"),
+        span(" MORGUE ", "obs", "bone", "b"),
+        span(" " + (item.slot || activeSlot().label), "accent", "obs", "b"),
+        span(item.live ? "  ● streaming" : "  " + fmtClock(new Date(item.ts || Date.now())), item.live ? "accent" : "faint", "obs"),
+      ];
+      push(head);
+      const md = markdownLines(item.text || "", bodyW, "dim");
+      for (const ln of md) push(gutter(ln, "faint"));
+    } else if (item.kind === "thinking") {
+      const text = stripAnsi(item.text || "").trim();
+      const chars = text.length;
+      if (!state.showThinking) {
+        const first = text.split("\n").map((x) => x.trim()).find(Boolean) || "";
+        push([span("  ◇ THOUGHT", "accentDeep", "obs", "b"), span("  " + chars + " chars", "faint", "obs"), span(first ? " · " + clipPlain(first, Math.max(10, width - 36)) : "", "muted", "obs", "i")]);
+      } else {
+        push([span("  ◆ THOUGHT", "accent", "obs", "b"), span("  " + chars + " chars · Ctrl+X h to collapse", "faint", "obs")]);
+        const lines = wrapSpans([span(text, "muted", "obs", "i")], bodyW);
+        for (const ln of lines) push([span("  ┊ ", "faint", "obs"), ...ln]);
+      }
+    } else if (item.kind === "tool") {
+      push([]);
+      const cardW = Math.max(20, width - 2);
+      const card = toolCardLines(item, cardW);
+      for (const ln of card) {
+        if (!ln.length) { push([]); continue; }
+        push([span("  ", "faint", "obs"), ...ln]);
+      }
+    } else if (item.kind === "system") {
+      const lines = wrapSpans([span(stripAnsi(item.text || ""), "muted", "obs")], bodyW);
+      for (const ln of lines) push([span("  · ", "faint", "obs"), ...ln]);
+    } else if (item.kind === "error") {
+      push([]);
+      const lines = wrapSpans([span("! " + sanitize(stripAnsi(item.text || "")), "bone", "obs")], bodyW);
+      for (const ln of lines) push([span("  ", "accent", "obs", "b"), ...ln]);
+    }
+  }
+  if (state.busy) {
+    push([]);
+    const frames = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
+    const el = fmtDur(Date.now() - (state.startedAt || Date.now()));
+    const phase = state.phase === "tool" ? "working the slab" : "consulting the slab";
+    push([
+      span("  " + frames[state.spinner % frames.length] + " ", "accent", "obs", "b"),
+      span(phase + "… ", "muted", "obs", "i"),
+      span(el + " ", "faint", "obs"),
+      span("· Esc to cut", "faint", "obs"),
+    ]);
+  }
+  return rows;
+}
+
+function drawSpans(g, x, y, spans, limit) {
+  let used = 0;
+  const max = limit == null ? g.cols - x : Math.min(limit, g.cols - x);
+  for (const sp of spans) {
+    if (used >= max) break;
+    const n = g.put(x + used, y, sp.t, sp.st, max - used);
+    used += n;
+    if (n < strWidth(sp.t)) break;
+  }
+  return used;
+}
+
+function sectionTitle(spans, text) {
+  spans.push([span(text.toUpperCase(), "faint", "obs", "b")]);
+}
+
+function buildSidebarLines(width) {
+  const lines = [];
+  const p = (arr) => lines.push(arr);
+  const slots = SLOTS;
+  p([span("SLOTS", "faint", "obs", "b")]);
+  slots.forEach((s, i) => {
+    if (i === state.slotIdx) {
+      const capRoom = Math.max(4, width - 11);
+      p([span("▸ ", "accent", "obs", "b"), span(" " + s.label + " ", "white", "accent", "b"), span(" " + clipPlain(s.cap, capRoom), "dim", "obs")]);
+      for (const ln of wrapPlain(s.tag, Math.max(8, width - 3))) p([span("   " + ln, "muted", "obs", "i")]);
+    } else {
+      const labelW = 10;
+      const capRoom = Math.max(3, width - labelW - 1);
+      p([span("  " + s.label.padEnd(labelW - 2), "bone", "obs"), span(" " + clipPlain(s.cap, capRoom), "faint", "obs")]);
+    }
+  });
+  p([]);
+  p([span("mode", "faint", "obs", "b")]);
+  p([span("▸ ", "accent", "obs", "b"), span(activeMode().label + " ", "bone", "obs", "b"), span("· " + activeMode().cap, "muted", "obs")]);
+  for (const ln of wrapPlain(activeMode().desc, Math.max(8, width - 2))) p([span("  " + ln, "faint", "obs", "i")]);
+  p([]);
+  p([span("repo", "faint", "obs", "b")]);
+  if (state.git.repo) {
+    p([span("  ⎇ " + (state.git.branch || "HEAD"), "bone", "obs"), span("  " + state.git.dirty + " changed", state.git.dirty ? "warn" : "faint", "obs")]);
+  } else {
+    p([span("  not a git worktree", "muted", "obs", "i")]);
+  }
+  p([span("  " + clipPlain(state.cwd, Math.max(8, width - 2)), "faint", "obs")]);
+  p([]);
+  p([span("session", "faint", "obs", "b")]);
+  p([span("  " + (state.sessionID ? shortId(state.sessionID, 18) : "fresh slab"), state.sessionID ? "bone" : "muted", "obs")]);
+  if (state.sessionTitle) {
+    for (const ln of wrapPlain(sanitize(state.sessionTitle), Math.max(10, width))) p([span("  " + ln, "muted", "obs", "i")]);
+  }
+  p([]);
+  p([span("state", "faint", "obs", "b")]);
+  p([span("  turns  ", "muted", "obs"), span(String(state.turns).padEnd(5), "bone", "obs"), span("tools  ", "muted", "obs"), span(String(state.toolCount), "bone", "obs")]);
+  p([span("  queue  ", "muted", "obs"), span(String(state.queue.length), state.queue.length ? "accent" : "bone", "obs")]);
+  if (state.checkpoint) p([span("  checkpoint saved " + fmtDur(Date.now() - state.checkpoint.ts) + " ago", "faint", "obs")]);
+  p([]);
+  p([span("/help", "accent", "obs"), span(" commands", "faint", "obs")]);
+  p([span("^P", "accent", "obs"), span(" palette  ", "faint", "obs"), span("^O", "accent", "obs"), span(" sessions", "faint", "obs")]);
+  p([span("^X m", "accent", "obs"), span(" slot  ", "faint", "obs"), span("^X l", "accent", "obs"), span(" resume", "faint", "obs")]);
+  return lines;
+}
+
+function buildRightSidebarLines(width) {
+  const lines = [];
+  const p = (arr) => lines.push(arr);
+  const tools = state.items.filter((i) => i.kind === "tool");
+  p([span("tools / subagents", "faint", "obs", "b")]);
+  if (!tools.length) {
+    p([span("  no tools yet", "muted", "obs", "i")]);
+    p([span("  calls appear here live", "faint", "obs", "i")]);
+  } else {
+    for (const t of tools.slice(-8).reverse()) {
+      const stColor = t.status === "running" || t.status === "pending" ? "accent" : t.status === "completed" ? "ok" : "warn";
+      const mark = t.status === "running" || t.status === "pending" ? "◌" : t.status === "completed" ? "●" : "✕";
+      const sub = /(?:^|_)(agent|task|subagent|delegate|swarm)(?:$|_)/i.test(t.name || "");
+      p([span("  " + mark + " ", stColor, "obs", "b"), span(clipPlain(t.name || "tool", Math.max(6, width - 12)), "bone", "obs"), sub ? span(" SWARM", "accent", "obs", "b") : span("", "obs", "obs")]);
+      p([span("    " + clipPlain(t.input || t.status || "", Math.max(6, width - 4)), "faint", "obs")]);
+      if (t.ms) p([span("    " + fmtDur(t.ms) + " · " + t.status, "faint", "obs", "i")]);
+    }
+  }
+  p([]);
+  p([span("activity", "faint", "obs", "b")]);
+  p([span("  status  ", "muted", "obs"), span(state.busy ? "streaming " + fmtDur(Date.now() - state.startedAt) : "idle", state.busy ? "accent" : "bone", "obs")]);
+  p([span("  turns   ", "muted", "obs"), span(String(state.turns), "bone", "obs"), span("   tools  ", "muted", "obs"), span(String(state.toolCount), "bone", "obs")]);
+  p([span("  queue   ", "muted", "obs"), span(String(state.queue.length), state.queue.length ? "accent" : "bone", "obs")]);
+  p([span("  view    ", "muted", "obs"), span(state.view, "bone", "obs")]);
+  p([]);
+  p([span("checkpoint", "faint", "obs", "b")]);
+  if (state.checkpoint) {
+    p([span("  saved " + new Date(state.checkpoint.ts).toLocaleTimeString(), "bone", "obs")]);
+    p([span("  " + clipPlain(state.checkpoint.prompt || "", Math.max(8, width - 4)), "muted", "obs", "i")]);
+  } else {
+    p([span("  none yet", "muted", "obs", "i")]);
+  }
+  p([span("  ^X U or /checkpoints", "faint", "obs")]);
+  p([]);
+  p([span("swarm board", "faint", "obs", "b")]);
+  p([span("  F3 / ^B toggle full board", "muted", "obs")]);
+  p([span("  F2 back to transcript", "muted", "obs")]);
+  p([span("  F4 git diff viewer", "muted", "obs")]);
+  p([span("  ^X H expands thoughts", "muted", "obs")]);
+  return lines;
+}
+
+function buildBoardLines(width) {
+  const lines = [];
+  const tools = state.items.filter((i) => i.kind === "tool");
+  const running = tools.filter((t) => t.status === "running" || t.status === "pending").length;
+  lines.push([
+    span("▰ SWARM BOARD", "accent", "obs", "b"),
+    span("   active " + running + "   tools " + tools.length + "   turns " + state.turns, "muted", "obs"),
+  ]);
+  lines.push([span("─".repeat(Math.max(4, width - 2)), "line", "obs")]);
+  if (!tools.length) {
+    lines.push([]);
+    lines.push([span("  No tool calls yet.", "muted", "obs", "i")]);
+    lines.push([span("  When the slab reaches for shell, patch, search or a subagent,", "faint", "obs")]);
+    lines.push([span("  its card lands here with status, timing and output.", "faint", "obs")]);
+    return lines;
+  }
+  for (const t of tools.slice(-40)) {
+    lines.push([]);
+    const cardW = Math.max(20, width - 2);
+    const card = toolCardLines(t, cardW);
+    for (const ln of card) {
+      if (!ln.length) { lines.push([]); continue; }
+      lines.push([span("  ", "faint", "obs"), ...ln]);
+    }
+  }
+  return lines;
+}
+
+function composeVisual(text, cursor, width) {
+  const lines = [{ text: "", width: 0 }];
+  const cps = cpArr(text);
+  let line = 0, col = 0, idx = 0;
+  let cursorPos = { line: 0, col: 0 };
+  const ensure = (n) => { while (lines.length <= n) lines.push({ text: "", width: 0 }); };
+  for (const ch of cps) {
+    if (idx === cursor) cursorPos = { line, col };
+    if (ch === "\n") {
+      line++; ensure(line); col = 0; idx++;
+      continue;
+    }
+    const cw = charWidth(ch) || 1;
+    if (col + cw > width) { line++; ensure(line); col = 0; }
+    lines[line].text += ch;
+    lines[line].width += cw;
+    col += cw;
+    idx++;
+  }
+  if (idx === cursor) cursorPos = { line, col };
+  return { lines, cursorPos };
+}
+function charAtWidth(text, targetCol) {
+  let col = 0;
+  for (const ch of text) {
+    const cw = charWidth(ch) || 1;
+    if (col === targetCol) return ch;
+    if (col > targetCol) break;
+    col += cw;
+  }
+  return " ";
+}
+
+function buildTopBarSpans(cols) {
+  const words = [];
+  const left = [];
+  left.push(span(" ▰ ", "accent", "obs2", "b"));
+  left.push(span(" MORGUE ", "white", "accent", "b"));
+  if (cols >= 104) {
+    left.push(span(" " + TAGLINE + " ", "muted", "obs2"));
+    left.push(span("│", "faint", "obs2"));
+  }
+  left.push(span(" " + clipPlain(path.basename(state.cwd) || state.cwd, 22), "bone", "obs2"));
+  if (state.git.repo) {
+    left.push(span("  ⎇ ", "faint", "obs2"));
+    left.push(span(state.git.branch || "HEAD", "accent", "obs2", "b"));
+    if (state.git.dirty) left.push(span(" *" + state.git.dirty, "warn", "obs2", "b"));
+  }
+  if (activeMode().id === "plan") left.push(span("  PLAN", "accent", "obs2", "b"));
+  const right = [];
+  right.push(span((state.sessionTitle ? clipPlain(sanitize(state.sessionTitle), 30) : (state.sessionID ? shortId(state.sessionID, 14) : "fresh slab")) + " ", "muted", "obs2"));
+  right.push(span(" " + fmtClock(new Date()) + " ", "bone", "obs2", "b"));
+  const rw = lineWidth(right);
+  const lwAvail = Math.max(0, cols - rw - 2);
+  const lspan = [];
+  let used = 0;
+  for (const sp of left) {
+    if (used >= lwAvail) break;
+    const t = clipPlain(sp.t, lwAvail - used, "");
+    lspan.push({ t, st: sp.st });
+    used += strWidth(t);
+  }
+  if (used < cols - rw) lspan.push({ t: " ".repeat(cols - rw - used), st: T.s("muted", "obs2") });
+  return [...lspan, ...right];
+}
+
+function buildFooterSpans(cols) {
+  const left = [];
+  const busy = state.busy || state.runningShells > 0;
+  left.push(span(" ▰ ", "accent", "obs2", "b"));
+  left.push(span(busy ? " " + ["⠋","⠙","⠹","⠸","⠼","⠴","⠦","⠧","⠇","⠏"][state.spinner % 10] + " streaming " + fmtDur(Date.now() - state.startedAt) : " ready", busy ? "accent" : "bone", "obs2", "b"));
+  left.push(span("  ·  slot ", "faint", "obs2"));
+  left.push(span(activeSlot().label, "accent", "obs2", "b"));
+  left.push(span("  ·  " + activeMode().label, "muted", "obs2", "b"));
+  if (state.queue.length) left.push(span("  ·  queue " + state.queue.length, "warn", "obs2", "b"));
+  if (state.checkpoint && !busy && cols >= 100) left.push(span("  ·  ckpt " + new Date(state.checkpoint.ts).toLocaleTimeString(), "faint", "obs2"));
+  if (state.statusNote && Date.now() < state.statusNoteUntil) {
+    left.push(span("  ·  ", "faint", "obs2"));
+    left.push(span(state.statusNote, "bone", "obs2", "b"));
+  }
+  if (state.prefix === "x") left.push(span("  ·  ^X chord waiting…", "accent", "obs2", "b"));
+  let hint = " ^P palette  ^O sessions  ^X leader  F1 help ";
+  if (cols < 96) hint = " ^P pal  ^O sess  ^X key  F1 ";
+  if (cols < 66) hint = " ^P  ^O  ^X  F1 ";
+  const right = [span(hint, "muted", "obs2")];
+  const rw = lineWidth(right);
+  const avail = Math.max(0, cols - rw);
+  const out = [];
+  let used = 0;
+  for (const sp of left) {
+    if (used >= avail) break;
+    const room = avail - used;
+    const t = clipPlain(sp.t, room, room > 4 ? "…" : "");
+    out.push({ t, st: sp.st });
+    used += strWidth(t);
+  }
+  while (used < avail) { out.push({ t: " ", st: T.s("muted", "obs2") }); used++; }
+  return [...out, ...right];
+}
+
+function drawPopup(g, mainX, mainW, composerY) {
+  const pop = state.popup;
+  if (!pop || !pop.items.length) return;
+  const maxItems = Math.min(pop.items.length, 8);
+  const w = Math.min(Math.max(40, mainW - 8), 82);
+  const h = maxItems + 2;
+  const x = Math.max(0, Math.min(mainX + 2, g.cols - w));
+  const y = Math.max(1, composerY - h);
+  const title = pop.kind === "slash" ? "COMMANDS /" + pop.query : "FILES @" + pop.query;
+  const rightHint = pop.kind === "slash" ? "Tab fill · Enter run" : "Tab/Enter insert";
+  drawPanel(g, x, y, w, h, { title, right: rightHint, accent: true });
+  const innerW = w - 2;
+  let start = 0;
+  if (pop.items.length > maxItems) {
+    start = Math.max(0, Math.min(state.menuIdx - Math.floor(maxItems / 2), pop.items.length - maxItems));
+  }
+  for (let i = 0; i < maxItems; i++) {
+    const it = pop.items[start + i];
+    if (!it) break;
+    const selected = (start + i) === state.menuIdx;
+    const bg = selected ? "accent" : "obs";
+    const labelSt = selected ? T.s("white", bg, "b") : T.s("bone", bg, "b");
+    const hintSt = selected ? T.s("white", bg) : T.s("muted", bg);
+    const descSt = selected ? T.s("white", bg, "d") : T.s("faint", bg);
+    const label = clipPlain(it.label, Math.min(30, innerW - 2));
+    const labelW = Math.max(18, Math.min(28, innerW - 24));
+    const hintText = it.hint ? " " + it.hint : "";
+    const line = padSpans([
+      span(" " + label, selected ? "white" : "bone", bg, "b"),
+      span(" ".repeat(Math.max(1, labelW - strWidth(label))), "obs", bg),
+      span(" " + (it.hint || ""), selected ? "white" : "accent", bg),
+      span("  " + (it.desc || ""), selected ? "white" : "faint", bg, selected ? "" : "i"),
+    ], innerW, T.s(selected ? "white" : "dim", bg));
+    drawSpans(g, x + 1, y + 1 + i, line, innerW);
+  }
+}
+
+function drawComposer(g, cols, y, vis, maxLines) {
+  const visibleCount = Math.max(1, Math.min(vis.lines.length, maxLines || 6));
+  const boxH = visibleCount + 2;
+  let hintL = "Enter send · Alt+Enter newline · Esc cancel/clear";
+  let hintR = "Tab complete/slot · ^X chord";
+  if (cols < 104) { hintL = "Enter send · Alt+Enter newline · Esc"; hintR = "Tab complete · ^X"; }
+  if (cols < 76) { hintL = "Enter send · Alt+Enter newline"; hintR = ""; }
+  if (cols < 58) { hintL = "Enter send · Alt+Enter"; }
+  drawPanel(g, 0, y, cols, boxH, {
+    title: "PROMPT",
+    right: activeSlot().label + " · " + activeMode().label + (state.busy ? " · streaming" : state.runningShells ? " · shell" : ""),
+    bottomLeft: hintL,
+    bottomRight: hintR,
+    accent: state.busy,
+  });
+  const textX = 3;
+  const textW = Math.max(8, cols - 4);
+  const cursorLine = vis.cursorPos.line;
+  const start = Math.max(0, Math.min(cursorLine - Math.floor(visibleCount / 2), Math.max(0, totalVisualLines(vis) - visibleCount)));
+  const shown = vis.lines.slice(start, start + visibleCount);
+  if (!state.input) {
+    g.put(textX + 1, y + 1, "Ask the slab — or /command · @ file · ! shell", T.s("faint", "obs", "i"), textW - 1);
+    g.put(1, y + 1, "▸", T.s("accent", "obs", "b"));
+    g.set(textX, y + 1, " ", T.s("obs", "bone", "b"));
+    return;
+  }
+  for (let i = 0; i < shown.length; i++) {
+    const ln = shown[i];
+    const rowY = y + 1 + i;
+    if (i === 0) g.put(1, rowY, "▸", T.s("accent", "obs", "b"));
+    else g.put(1, rowY, " ", T.s("faint", "obs"));
+    g.put(textX, rowY, ln.text, T.s("bone", "obs"));
+  }
+  const cursorVisLine = cursorLine - start;
+  if (cursorVisLine >= 0 && cursorVisLine < shown.length) {
+    const lineObj = shown[cursorVisLine];
+    const ch = charAtWidth(lineObj.text, vis.cursorPos.col);
+    const cx = textX + vis.cursorPos.col;
+    const chW = charWidth(ch);
+    g.set(cx, y + 1 + cursorVisLine, chW > 1 ? " " : ch, T.s("obs", "bone", "b"));
+    if (chW > 1 && cx + 1 < cols - 1) g.set(cx + 1, y + 1 + cursorVisLine, " ", T.s("obs", "bone", "b"));
+  }
+}
+function totalVisualLines(vis) { return vis.lines.length; }
+
+function drawPagerOverlay(g, cols, rows, ov) {
+  const w = Math.min(cols - 4, 118);
+  const h = Math.min(rows - 4, Math.max(10, rows - 4));
+  const x = Math.floor((cols - w) / 2);
+  const y = Math.max(1, Math.floor((rows - h) / 2));
+  const innerW = w - 2, innerH = h - 2;
+  const lines = pagerLines(ov, innerW);
+  const maxScroll = Math.max(0, lines.length - innerH);
+  ov.scroll = Math.max(0, Math.min(ov.scroll, maxScroll));
+  drawPanel(g, x, y, w, h, {
+    title: ov.title,
+    right: (Math.min(lines.length, ov.scroll + innerH) || 0) + "/" + lines.length,
+    bottomLeft: "↑↓ scroll · PgUp/PgDn · Home/End · Esc close",
+    accent: true,
+  });
+  for (let i = 0; i < innerH; i++) {
+    const ln = lines[ov.scroll + i];
+    if (ln == null) break;
+    let st = T.s("dim", "obs");
+    if (/^diff --git/.test(ln)) st = T.s("accent", "obs", "b");
+    else if (/^(\+\+\+|---|index )/.test(ln)) st = T.s("bone", "obs", "b");
+    else if (/^@@/.test(ln)) st = T.s("accent", "obs", "b");
+    else if (/^\+/.test(ln)) st = T.s("ok", "obs");
+    else if (/^-/.test(ln)) st = T.s("accent", "obs");
+    else if (/^▰/.test(ln)) st = T.s("accent", "obs", "b");
+    else if (/^\/[a-z]/.test(ln)) st = T.s("bone", "obs");
+    g.put(x + 1, y + 1 + i, clipPlain(ln, innerW, ""), st, innerW);
+  }
+}
+
+function drawPickerOverlay(g, cols, rows, ov) {
+  const list = filteredItems(ov);
+  const w = Math.min(cols - 6, 86);
+  const innerW = w - 2;
+  const maxRows = Math.min(Math.max(3, list.length), Math.max(4, rows - 9));
+  const h = Math.min(rows - 4, maxRows + 3);
+  const x = Math.floor((cols - w) / 2);
+  const y = Math.max(1, Math.floor((rows - h) / 2));
+  drawPanel(g, x, y, w, h, {
+    title: ov.title,
+    right: list.length + "/" + ov.items.length,
+    bottomLeft: "↑↓ move · PgUp/PgDn · Enter select · Esc close",
+    bottomRight: ov.allowFilter ? "type to filter" : "",
+    accent: true,
+  });
+  const queryRow = y + 1;
+  g.fill(x + 1, queryRow, innerW, 1, T.s("dim", "obs"));
+  drawSpans(g, x + 2, queryRow, [
+    span("▸ ", "accent", "obs", "b"),
+    span(ov.query || ov.subtitle || "type to filter…", ov.query ? "bone" : "muted", "obs", ov.query ? "" : "i"),
+  ], innerW - 2);
+  const listY = y + 2;
+  const listH = h - 3;
+  if (!list.length) {
+    g.put(x + 2, listY, clipPlain(ov.emptyText || "no matches", innerW - 2), T.s("muted", "obs", "i"), innerW - 2);
+    return;
+  }
+  const active = list[Math.max(0, Math.min(ov.idx, list.length - 1))];
+  const labelW = Math.min(Math.max(18, Math.min(36, Math.floor(innerW * 0.44))), innerW - 6);
+  let start = 0;
+  if (list.length > listH) {
+    start = Math.max(0, Math.min(ov.idx - Math.floor(listH / 2), list.length - listH));
+  }
+  for (let i = 0; i < listH; i++) {
+    const idx = start + i;
+    const it = list[idx];
+    if (!it) break;
+    const selected = idx === ov.idx;
+    const bg = selected ? "accent" : "obs";
+    const label = clipPlain(String(it.label || ""), labelW - 2);
+    const spans = [
+      span((selected ? " ▸ " : "   ") + label, selected ? "white" : "bone", bg, "b"),
+      span(" ".repeat(Math.max(1, labelW - strWidth((selected ? " ▸ " : "   ") + label))), "obs", bg),
+    ];
+    if (it.hint) spans.push(span(" " + it.hint + " ", selected ? "white" : "accent", bg));
+    spans.push(span(" " + clipPlain(String(it.desc || ""), Math.max(4, innerW - labelW - strWidth(it.hint || "") - 4)), selected ? "white" : "faint", bg, selected ? "" : "i"));
+    const full = padSpans(spans, innerW, T.s(selected ? "white" : "dim", bg));
+    drawSpans(g, x + 1, listY + i, full, innerW);
+  }
+}
+
+function renderOverlay(g, cols, rows) {
+  const ov = state.overlay;
+  if (!ov) return;
+  // modal backdrop wipes the workspace so nothing peeks around the panel
+  g.fill(0, 1, cols, Math.max(0, rows - 2), T.s("dim", "obs"));
+  if (ov.kind === "pager") return drawPagerOverlay(g, cols, rows, ov);
+  if (ov.kind === "picker") return drawPickerOverlay(g, cols, rows, ov);
+  if (ov.kind === "confirm") {
+    const w = Math.min(cols - 6, 74);
+    const innerW = w - 2;
+    const msgLines = [];
+    for (const raw of ov.message.split("\n")) {
+      if (!raw) { msgLines.push(""); continue; }
+      for (const p of wrapPlain(raw, innerW - 4)) msgLines.push(p);
+    }
+    const h = Math.min(rows - 4, msgLines.length + 6);
+    const x = Math.floor((cols - w) / 2);
+    const y = Math.max(1, Math.floor((rows - h) / 2));
+    drawPanel(g, x, y, w, h, { title: ov.title, bottomLeft: "←/→ choose · Enter confirm · Esc cancel", accent: true });
+    for (let i = 0; i < Math.min(msgLines.length, h - 5); i++) {
+      g.put(x + 2, y + 1 + i, clipPlain(msgLines[i], innerW - 3, ""), T.s(i < 2 ? "bone" : "muted", "obs"), innerW - 3);
+    }
+    const btnY = y + h - 3;
+    const opt = (label, on) => span("  " + label + "  ", on ? "white" : "dim", on ? "accent" : "obs", on ? "b" : "");
+    const yes = opt("Confirm", ov.idx === 0);
+    const no = opt("Cancel", ov.idx === 1);
+    const total = strWidth(yes.t) + strWidth(no.t) + 2;
+    let bx = x + Math.floor((w - total) / 2);
+    drawSpans(g, bx, btnY, [yes, span("  ", "faint", "obs"), no]);
+    return;
+  }
+  if (ov.kind === "approve") {
+    const w = Math.min(cols - 6, 80);
+    const innerW = w - 2;
+    const cmdLines = wrapPlain(ov.cmd, innerW - 4).slice(0, 5);
+    const h = Math.min(rows - 4, cmdLines.length + 9);
+    const x = Math.floor((cols - w) / 2);
+    const y = Math.max(1, Math.floor((rows - h) / 2));
+    drawPanel(g, x, y, w, h, {
+      title: ov.title,
+      right: "destructive pattern",
+      bottomLeft: "↑↓ choose · y allow · n deny · Enter confirm · Esc deny",
+      accent: true,
+    });
+    g.put(x + 2, y + 1, "This shell command looks destructive. Run it?", T.s("bone", "obs"), innerW - 3);
+    for (let i = 0; i < cmdLines.length; i++) {
+      const rowY = y + 3 + i;
+      g.fill(x + 2, rowY, innerW - 3, 1, T.s("dim", "obs2"));
+      g.put(x + 3, rowY, "$ " + cmdLines[i], T.s("bone", "obs2", "b"), innerW - 6);
+    }
+    const optY = y + 4 + cmdLines.length;
+    ov.options.forEach((label, i) => {
+      const on = i === ov.idx;
+      const row = padSpans([
+        span((on ? " ▸ " : "   ") + label, on ? "white" : "bone", on ? "accent" : "obs", on ? "b" : ""),
+      ], innerW, T.s(on ? "white" : "dim", on ? "accent" : "obs"));
+      drawSpans(g, x + 1, optY + i, row, innerW);
+    });
+    return;
+  }
+}
+
+// ------------------------------------------------------------------ layout ---
+let prevFrame = [];
+let flushing = false;
+
+function drawSidebar(g, x, y, w, h, lines) {
+  const innerW = w - 2;
+  const innerH = h - 3;
+  const max = Math.min(lines.length, innerH);
+  for (let i = 0; i < max; i++) drawSpans(g, x + 1, y + 2 + i, lines[i], innerW);
+}
+
+function render() {
+  if (flushing) return;
+  flushing = true;
+  try {
+    const cols = Math.max(20, process.stdout.columns || 100);
+    const rows = Math.max(6, process.stdout.rows || 30);
+    state.cols = cols;
+    state.rows = rows;
+    computePopup();
+    const g = new Grid(cols, rows);
+    if (cols < 50 || rows < 12) {
+      g.fill(0, 0, cols, rows, T.s("obs", "obs"));
+      const msg = "MORGUE needs at least 46x12 — resize the terminal";
+      g.put(Math.max(0, Math.floor((cols - strWidth(msg)) / 2)), Math.floor(rows / 2), clipPlain(msg, cols), T.s("accent", "obs", "b"));
+      flushGrid(g);
+      return;
+    }
+    refreshGit();
+    // top bar
+    g.fill(0, 0, cols, 1, T.s("dim", "obs2"));
+    drawSpans(g, 0, 0, buildTopBarSpans(cols), cols);
+    // composer visual + layout
+    const textW = Math.max(8, cols - 4);
+    const vis = composeVisual(state.input, state.cursor, textW);
+    const maxComposerLines = Math.min(6, Math.max(1, Math.floor((rows - 5) / 4)));
+    const visCount = Math.min(vis.lines.length, maxComposerLines);
+    const composerH = visCount + 2;
+    const topH = 1, footerH = 1;
+    const workspaceH = Math.max(4, rows - topH - footerH - composerH);
+    const leftW = cols >= 80 ? (cols >= 152 ? 27 : cols >= 108 ? 24 : 22) : 0;
+    const rightW = cols >= 142 ? 30 : 0;
+    const mainX = leftW;
+    const mainW = Math.max(20, cols - leftW - rightW);
+
+    // left sidebar
+    if (leftW) {
+      drawPanel(g, 0, 1, leftW, workspaceH, { title: "CAPABILITY" });
+      drawSidebar(g, 0, 1, leftW, workspaceH, buildSidebarLines(leftW - 2));
+    }
+    // right sidebar
+    if (rightW) {
+      drawPanel(g, cols - rightW, 1, rightW, workspaceH, { title: "SWARM BOARD" });
+      drawSidebar(g, cols - rightW, 1, rightW, workspaceH, buildRightSidebarLines(rightW - 2));
+    }
+    // main panel
+    const innerX = mainX + 1, innerY = 2;
+    const innerW = mainW - 2, innerH = Math.max(1, workspaceH - 2);
+    const bodyLines = state.view === "board" ? buildBoardLines(innerW) : buildTranscriptLines(innerW);
+    const maxScroll = Math.max(0, bodyLines.length - innerH);
+    state.scroll = Math.max(0, Math.min(state.scroll, maxScroll));
+    const end = bodyLines.length - state.scroll;
+    const start = Math.max(0, end - innerH);
+    const shown = bodyLines.slice(start, end);
+    const rightTitle = (bodyLines.length ? (start + 1) + "–" + Math.min(end, bodyLines.length) + "/" + bodyLines.length : "0/0") +
+      (state.sessionTitle ? " · " + clipPlain(sanitize(state.sessionTitle), Math.max(8, Math.min(24, Math.floor(mainW / 4)))) : "");
+    drawPanel(g, mainX, 1, mainW, workspaceH, {
+      title: state.view === "board" ? "SWARM BOARD" : "TRANSCRIPT",
+      right: rightTitle,
+      accent: state.busy,
+    });
+    for (let i = 0; i < innerH; i++) {
+      const ln = shown[i];
+      if (!ln) break;
+      drawSpans(g, innerX, innerY + i, ln, innerW);
+    }
+    if (maxScroll > 0) {
+      const trackH = innerH;
+      const thumbH = Math.max(1, Math.floor((trackH * innerH) / bodyLines.length));
+      const maxThumb = Math.max(0, trackH - thumbH);
+      const ratio = maxScroll ? (maxScroll - state.scroll) / maxScroll : 1;
+      const ty = innerY + Math.round(maxThumb * ratio);
+      for (let i = 0; i < thumbH; i++) g.set(mainX + mainW - 1, ty + i, "█", T.s("accent", "obs", "b"));
+    }
+    // popup above composer
+    drawPopup(g, mainX, mainW, 1 + workspaceH);
+    // composer
+    drawComposer(g, cols, 1 + workspaceH, vis, maxComposerLines);
+    // footer
+    g.fill(0, rows - 1, cols, 1, T.s("dim", "obs2"));
+    drawSpans(g, 0, rows - 1, buildFooterSpans(cols), cols);
+    // overlays
+    if (state.overlay) renderOverlay(g, cols, rows);
+    flushGrid(g);
+  } finally {
+    flushing = false;
+  }
+}
+
+function flushGrid(g) {
+  const lines = [];
+  for (let y = 0; y < g.rows; y++) lines.push(g.line(y));
+  let out = ESC + "?25l";
+  if (state.forceFull || prevFrame.length !== g.rows) {
+    for (let y = 0; y < g.rows; y++) out += ESC + (y + 1) + ";1H" + lines[y];
+    state.forceFull = false;
+  } else {
+    let changed = false;
+    for (let y = 0; y < g.rows; y++) {
+      if (lines[y] !== prevFrame[y]) {
+        out += ESC + (y + 1) + ";1H" + lines[y];
+        changed = true;
+      }
+    }
+    if (!changed) { prevFrame = lines; return; }
+  }
+  out += RESET;
+  process.stdout.write(ESC + "?2026h" + out + ESC + "?2026l");
+  prevFrame = lines;
+}
+
+// ----------------------------------------------------------------- process ---
+let exitState = false;
 function shutdown() {
-  if (state.child) { try { state.child.kill("SIGTERM"); } catch {} }
-  if (state.spinnerTimer) clearInterval(state.spinnerTimer);
-  if (state.elapsedTimer) clearInterval(state.elapsedTimer);
-  if (state.pulseTimer) clearInterval(state.pulseTimer);
-  try { if (process.stdin.isTTY) process.stdin.setRawMode(false); } catch {}
-  // leave alternate screen and restore cursor
-  process.stdout.write(ESC + "?25h" + ESC + "?1049l" + RESET);
+  if (exitState) return;
+  exitState = true;
+  try { if (state.child) state.child.kill("SIGTERM"); } catch {}
+  if (keyState.escTimer) clearTimeout(keyState.escTimer);
+  if (state.prefixTimer) clearTimeout(state.prefixTimer);
+  try { if (process.stdin.isTTY) { process.stdin.setRawMode(false); process.stdin.pause(); } } catch {}
+  process.stdout.write(ESC + "?2004l" + ESC + "?7h" + ESC + "?25h" + ESC + "?1049l" + RESET);
   process.exit(0);
+}
+
+function helpScreen() {
+  return [
+    "MORGUE — " + TAGLINE,
+    "",
+    "Usage: m [--slot scribe|oracle|senate|muse|courier] [--theme blood|crimson|ember|paper] [prompt]",
+    "",
+    "Hybrid terminal client: command palette, slash commands, session resume,",
+    "plan/build modes, Swarm Board, git diff viewer, checkpoints, local shell",
+    "approval, file mentions and queued follow-ups.",
+    "",
+    "Commands:",
+    COMMANDS.map((c) => "  /" + c.name + (c.args ? " " + c.args : "").padEnd(24 - c.name.length) + "  " + c.desc).join("\n"),
+    "",
+    "Keymap:",
+    KEYMAP_LINES.map(([k, d]) => "  " + k.padEnd(30) + d).join("\n"),
+    "",
+    "Environment:",
+    "  MORGUE_ENGINE    override engine binary path",
+    "  MORGUE_STATE_DIR override state/checkpoint directory",
+    "  MORGUE_GUI=1 m   launch the Electron desktop build when a display exists",
+  ].join("\n");
 }
 
 function main() {
   const args = process.argv.slice(2);
-  if (args.includes("--help") || args.includes("-h")) {
-    process.stdout.write("MORGUE — where dead code wakes up\n\nUsage: m\n\nIn-session commands:\n" + HELP + "\n");
-    return;
+  if (args.includes("--help") || args.includes("-h")) { process.stdout.write(helpScreen() + "\n"); return; }
+  if (args.includes("--version")) { process.stdout.write("morgue " + VERSION + "\n"); return; }
+  const promptArgs = [];
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i];
+    if (a === "--slot" && args[i + 1]) {
+      const idx = SLOTS.findIndex((s) => s.id === args[i + 1].toLowerCase());
+      if (idx >= 0) state.slotIdx = idx;
+      i++;
+    } else if (a.startsWith("--slot=")) {
+      const idx = SLOTS.findIndex((s) => s.id === a.slice(7).toLowerCase());
+      if (idx >= 0) state.slotIdx = idx;
+    } else if (a === "--theme" && args[i + 1]) {
+      const idx = THEME_ORDER.indexOf(args[i + 1].toLowerCase());
+      if (idx >= 0) { state.themeIdx = idx; T = buildTheme(THEMES[THEME_ORDER[idx]]); }
+      i++;
+    } else if (a.startsWith("--theme=")) {
+      const idx = THEME_ORDER.indexOf(a.slice(8).toLowerCase());
+      if (idx >= 0) { state.themeIdx = idx; T = buildTheme(THEMES[THEME_ORDER[idx]]); }
+    } else if (!a.startsWith("-")) {
+      promptArgs.push(a);
+    }
   }
-  if (args.includes("--version")) {
-    process.stdout.write("morgue 1.0.0\n");
-    return;
-  }
+  state.cols = process.stdout.columns || 100;
+  state.rows = process.stdout.rows || 30;
+
   if (!process.stdin.isTTY || !process.stdout.isTTY) {
     const bin = engineBin();
-    if (!bin) { process.stderr.write("morgue: engine missing\n"); process.exit(1); }
-    const model = process.env.MORGUE_MODEL || SLOTS[1].model;
-    const r = spawn(bin, ["run", "--model", model, ...args], { stdio: "inherit", cwd: state.cwd });
-    r.on("close", (code) => process.exit(code ?? 0));
+    if (!bin) { process.stderr.write("morgue: engine binary missing\n"); process.exit(1); }
+    if (!promptArgs.length) { process.stderr.write("morgue: not a TTY — pass a prompt for one-shot mode\n"); process.exit(1); }
+    const child = spawn(bin, ["run", "--auto", "--agent", activeMode().id, "--model", activeSlot().model, ...promptArgs], {
+      cwd: state.cwd, env: engineEnv(), stdio: "inherit",
+    });
+    child.on("close", (code) => process.exit(code ?? 0));
     return;
   }
 
-  process.stdout.write(ESC + "?1049h");
-  setupInput();
-  process.stdout.on("resize", () => { invalidate(); try { render(); } catch {} });
-  process.on("SIGINT", shutdown);
+  // alternate screen, hidden cursor, no autowrap, bracketed paste
+  process.stdout.write(ESC + "?1049h" + ESC + "?25l" + ESC + "?7l" + ESC + "?2004h" + ESC + "[2J" + ESC + "[H");
+  process.stdin.setRawMode(true);
+  process.stdin.resume();
+  process.stdin.setEncoding("utf8");
+  process.stdin.on("data", (chunk) => { feedKeysSafe(chunk); });
+  process.stdout.on("resize", () => { state.forceFull = true; prevFrame = []; invalidate(); });
   process.on("SIGTERM", shutdown);
-  process.on("SIGWINCH", () => { invalidate(); });
+  process.on("SIGHUP", shutdown);
+  process.on("SIGINT", shutdown);
+  process.on("uncaughtException", (err) => {
+    try {
+      fs.mkdirSync(STATE_DIR, { recursive: true });
+      fs.writeFileSync(path.join(STATE_DIR, "tui-error.log"), String(err && err.stack ? err.stack : err));
+    } catch {}
+    shutdown();
+  });
 
-  state.pulseTimer = setInterval(() => {
-    state.pulse = (state.pulse + 1) % 60;
-    if (state.busy) invalidate();
-  }, 1000);
-
-  const loop = setInterval(() => {
+  refreshGit(true);
+  try { const cps = listCheckpoints(); if (cps[0]) state.checkpoint = cps[0]; } catch {}
+  // initial paint
+  invalidate();
+  setTimeout(() => { try { render(); } catch (err) { logRenderError(err); } }, 0);
+  const renderTimer = setInterval(() => {
     if (!state.dirty) return;
     state.dirty = false;
-    try { render(); } catch (err) {
-      try { fs.writeFileSync(path.join(os.tmpdir(), "morgue-tui-error.log"), String(err && err.stack || err)); } catch {}
+    try { render(); } catch (err) { logRenderError(err); }
+  }, 33);
+  const tickTimer = setInterval(() => {
+    if (state.busy || state.runningShells) {
+      state.spinner = (state.spinner + 1) % 10;
+      invalidate();
     }
-  }, 30);
-  process.on("exit", () => { clearInterval(loop); });
-  invalidate();
+    if (state.statusNote && Date.now() > state.statusNoteUntil) { state.statusNote = ""; invalidate(); }
+  }, 90);
+  const clockTimer = setInterval(() => invalidate(), 1000);
+  process.on("exit", () => { clearInterval(renderTimer); clearInterval(tickTimer); clearInterval(clockTimer); });
+
+  if (promptArgs.length) {
+    setTimeout(() => {
+      state.input = promptArgs.join(" ");
+      state.cursor = inputCp().length;
+      submitComposer();
+    }, 80);
+  }
+}
+function feedKeysSafe(chunk) {
+  try { readKeys(chunk); } catch (err) { logRenderError(err); }
+}
+function logRenderError(err) {
+  try {
+    fs.mkdirSync(STATE_DIR, { recursive: true });
+    fs.appendFileSync(path.join(STATE_DIR, "tui-error.log"), new Date().toISOString() + " " + String(err && err.stack ? err.stack : err) + "\n");
+  } catch {}
 }
 
 main();
