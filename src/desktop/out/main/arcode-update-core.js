@@ -98,7 +98,7 @@ export function chooseChecksum(asset, sums) {
 }
 
 export function windowsInstallerArgs(targetDir, canWrite) {
-  const args = ['/SILENT', '/SUPPRESSMSGBOXES', '/CLOSEAPPLICATIONS', '/FORCEAPPLICATIONS', '/NORESTARTAPPLICATIONS', '/NORESTART']
+  const args = ['/SILENT', '/SUPPRESSMSGBOXES', '/CLOSEAPPLICATIONS', '/FORCECLOSEAPPLICATIONS', '/NORESTARTAPPLICATIONS', '/NORESTART']
   if (targetDir && canWrite) args.push(`/DIR=${targetDir}`)
   return args
 }

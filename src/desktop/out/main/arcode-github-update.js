@@ -460,9 +460,13 @@ async function installWindows(entry) {
   const relaunch = launchExe && fs.existsSync(launchExe) ? launchExe : app.getPath('exe')
   // A detached PowerShell helper waits for the silent setup to finish, then
   // relaunches the app so the update lands without the user reopening it.
+  // Pass installer arguments as a real PowerShell array (not one space-joined
+  // string): Start-Process -ArgumentList otherwise receives the whole value as
+  // a single argument, which breaks /DIR="C:\Program Files\Arcode".
+  const psArgs = args.map((arg) => "'" + String(arg).replace(/'/g, "''") + "'").join(',')
   const command = [
     "$ErrorActionPreference='Stop'",
-    '$p = Start-Process -FilePath $env:ARCODE_UPDATE_INSTALLER -ArgumentList $env:ARCODE_UPDATE_ARGS -Wait -PassThru',
+    '$p = Start-Process -FilePath $env:ARCODE_UPDATE_INSTALLER -ArgumentList ' + psArgs + ' -Wait -PassThru',
     'if ($p.ExitCode -eq 0 -and $env:ARCODE_UPDATE_EXE -and (Test-Path -LiteralPath $env:ARCODE_UPDATE_EXE)) { Start-Process -FilePath $env:ARCODE_UPDATE_EXE }',
   ].join('; ')
   const startedInstall = await spawnDetached(
@@ -473,7 +477,6 @@ async function installWindows(entry) {
       env: {
         ...process.env,
         ARCODE_UPDATE_INSTALLER: entry.path,
-        ARCODE_UPDATE_ARGS: args.join(' '),
         ARCODE_UPDATE_EXE: relaunch,
       },
     }
