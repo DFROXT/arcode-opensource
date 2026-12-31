@@ -1,0 +1,446 @@
+/* =====================================================================
+   MORGUE — obsidian / bone / blood editorial skin.
+   Injected from the encrypted asset vault. No glow, no glass.
+   ===================================================================== */
+
+:root {
+  --mg-obsidian: #090909;
+  --mg-obsidian-2: #111110;
+  --mg-bone: #f4f2ee;
+  --mg-bone-dim: #c9c5bd;
+  --mg-muted: #8c887f;
+  --mg-faint: #5c5851;
+  --mg-blood: #dc1f3a;
+  --mg-blood-deep: #a3122a;
+  --mg-line: rgba(244, 242, 238, 0.16);
+  --mg-line-strong: rgba(244, 242, 238, 0.38);
+  --mg-mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  --mg-serif: "Iowan Old Style", "Palatino Linotype", Georgia, serif;
+}
+
+html[data-morgue="1"] {
+  color-scheme: dark;
+  --background-base: #090909;
+  --background-weak: #111110;
+  --background-strong: #111110;
+  --text-base: #f4f2ee;
+  --text-weak: #c9c5bd;
+  --text-weaker: #8c887f;
+  --border-weak: rgba(244, 242, 238, 0.16);
+  --border-strong: rgba(244, 242, 238, 0.38);
+  --accent: #dc1f3a;
+  --accent-hover: #f02b47;
+}
+
+html[data-morgue="1"] body {
+  background: var(--mg-obsidian) !important;
+  color: var(--mg-bone);
+  font-family: var(--mg-serif);
+}
+
+/* ------------------------------------------------------------------ toolbar */
+#ui-bar {
+  border-top: 1px solid var(--mg-line-strong) !important;
+  border-radius: 0 !important;
+  background: var(--mg-obsidian) !important;
+  color: var(--mg-bone) !important;
+  box-shadow: none !important;
+  -webkit-backdrop-filter: none !important;
+  backdrop-filter: none !important;
+}
+
+#ui-bar .morgue-brand-mark {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  height: 30px;
+  padding: 0 12px;
+  border: 1px solid var(--mg-bone) !important;
+  border-radius: 0 !important;
+  background: var(--mg-blood) !important;
+  color: #fff !important;
+  font-family: var(--mg-mono);
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.22em;
+  line-height: 1;
+  text-transform: uppercase;
+  user-select: none;
+  transform: rotate(-1deg);
+}
+
+#ui-bar .morgue-brand-mark::before {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border-radius: 0;
+  background: var(--mg-bone);
+}
+
+#ui-bar .oc-egress-pill-main,
+#ui-bar .oc-autojb-main,
+#ui-bar #ui-btn-models,
+#ui-bar #ui-btn-update,
+#ui-bar #ui-btn-reset {
+  border: 1px solid var(--mg-line-strong) !important;
+  border-radius: 0 !important;
+  background: var(--mg-obsidian) !important;
+  color: var(--mg-bone) !important;
+  box-shadow: none !important;
+  font-family: var(--mg-mono) !important;
+  letter-spacing: 0.04em;
+  transition: background 120ms ease, border-color 120ms ease, color 120ms ease;
+}
+
+#ui-bar .oc-egress-pill-main:hover,
+#ui-bar .oc-autojb-main:hover,
+#ui-bar #ui-btn-models:hover,
+#ui-bar #ui-btn-update:hover,
+#ui-bar #ui-btn-reset:hover {
+  border-color: var(--mg-blood) !important;
+  background: var(--mg-blood) !important;
+  color: #fff !important;
+  box-shadow: none !important;
+}
+
+#ui-bar #ui-btn-models {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  height: 30px;
+  padding: 0 11px;
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+#ui-bar .morgue-live-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 0;
+  background: var(--mg-blood);
+}
+
+#ui-bar #ui-btn-community {
+  border: 1px solid var(--mg-line-strong) !important;
+  border-radius: 0 !important;
+  background: var(--mg-obsidian) !important;
+  color: var(--mg-bone) !important;
+  box-shadow: none !important;
+}
+
+#ui-bar #ui-btn-community:hover {
+  border-color: var(--mg-blood) !important;
+  background: var(--mg-blood) !important;
+}
+
+#ui-bar #ui-btn-reset,
+#ui-bar .oc-egress-pill-main {
+  color: var(--mg-bone) !important;
+}
+
+#ui-bar .oc-egress-pill-dot {
+  background: var(--mg-blood) !important;
+  box-shadow: none !important;
+  border-radius: 0 !important;
+}
+
+#ui-bar .oc-autojb-main[aria-pressed="true"],
+#ui-bar .oc-autojb-pill-group[data-enabled="true"] .oc-autojb-main {
+  border-color: var(--mg-blood) !important;
+  color: #fff !important;
+  background: var(--mg-blood-deep) !important;
+}
+
+#ui-bar .oc-autojb-switch {
+  background: rgba(244, 242, 238, 0.16) !important;
+  border-radius: 0 !important;
+}
+
+#ui-bar .oc-autojb-pill-group[data-enabled="true"] .oc-autojb-thumb {
+  background: var(--mg-bone) !important;
+  box-shadow: none !important;
+  border-radius: 0 !important;
+}
+
+/* ------------------------------------------------------------------ capability panel */
+#morgue-models-panel {
+  position: fixed;
+  left: 12px;
+  bottom: 58px;
+  z-index: 1000002;
+  display: none;
+  flex-direction: column;
+  width: min(430px, calc(100vw - 24px));
+  max-height: min(560px, calc(100vh - 84px));
+  box-sizing: border-box;
+  padding: 16px;
+  border-radius: 0;
+  border: 1px solid var(--mg-bone);
+  border-top: 3px solid var(--mg-blood);
+  background: var(--mg-obsidian);
+  color: var(--mg-bone);
+  box-shadow: 10px 10px 0 rgba(0, 0, 0, 0.55);
+  font-family: var(--mg-serif);
+  font-size: 12px;
+  line-height: 1.4;
+  text-align: left;
+  user-select: none;
+  animation: none;
+}
+
+#morgue-models-panel.open {
+  display: flex;
+  animation: mg-stamp 180ms cubic-bezier(0.2, 0.8, 0.2, 1) both;
+}
+
+@keyframes mg-stamp {
+  from { opacity: 0; transform: translateY(6px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+#morgue-models-panel *,
+#morgue-models-panel *::before,
+#morgue-models-panel *::after { box-sizing: border-box; }
+
+.mg-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--mg-line);
+}
+
+.mg-head strong {
+  display: block;
+  font-family: var(--mg-mono);
+  font-size: 13px;
+  font-weight: 700;
+  letter-spacing: 0.22em;
+  text-transform: uppercase;
+  color: var(--mg-bone);
+}
+
+#mg-sub {
+  display: block;
+  margin-top: 3px;
+  font-family: var(--mg-mono);
+  font-size: 10px;
+  letter-spacing: 0.06em;
+  color: var(--mg-muted);
+  text-transform: uppercase;
+}
+
+.mg-close {
+  flex: 0 0 auto;
+  width: 26px;
+  height: 26px;
+  border-radius: 0;
+  border: 1px solid var(--mg-line-strong);
+  background: transparent;
+  color: var(--mg-bone);
+  font: inherit;
+  font-family: var(--mg-mono);
+  font-size: 16px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.mg-close:hover {
+  color: #fff;
+  border-color: var(--mg-blood);
+  background: var(--mg-blood);
+}
+
+.mg-count {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  margin: 14px 0 2px;
+}
+
+.mg-count b {
+  font-family: var(--mg-mono);
+  font-size: 32px;
+  font-weight: 700;
+  line-height: 1;
+  letter-spacing: -0.04em;
+  color: var(--mg-blood);
+}
+
+.mg-count span {
+  font-family: var(--mg-mono);
+  font-size: 10px;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--mg-muted);
+}
+
+.mg-rule {
+  height: 1px;
+  margin: 10px 0 12px;
+  background: var(--mg-line-strong);
+}
+
+.mg-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+  max-height: 330px;
+  overflow-y: auto;
+  scrollbar-color: var(--mg-line-strong) transparent;
+}
+
+.mg-list::-webkit-scrollbar { width: 6px; }
+.mg-list::-webkit-scrollbar-thumb { background: var(--mg-line-strong); border-radius: 0; }
+
+.mg-row {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  min-width: 0;
+  padding: 10px 2px;
+  border-bottom: 1px solid var(--mg-line);
+}
+
+.mg-row:last-child { border-bottom: 0; }
+
+.mg-row:hover {
+  background: var(--mg-obsidian-2);
+  border-bottom-color: var(--mg-blood);
+}
+
+.mg-slot-id {
+  flex: 0 0 86px;
+  font-family: var(--mg-mono);
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+  color: var(--mg-blood);
+}
+
+.mg-slot-cap {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-family: var(--mg-serif);
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--mg-bone);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.mg-slot-state {
+  flex: 0 0 auto;
+  padding: 2px 5px;
+  border: 1px solid var(--mg-line-strong);
+  font-family: var(--mg-mono);
+  font-size: 8px;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--mg-bone-dim);
+}
+
+.mg-row[data-status="ready"] .mg-slot-state {
+  border-color: var(--mg-blood);
+  color: var(--mg-blood);
+}
+
+.mg-empty {
+  padding: 18px 8px;
+  text-align: center;
+  color: var(--mg-muted);
+  font-size: 12px;
+}
+
+.mg-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-top: 12px;
+  padding-top: 10px;
+  border-top: 1px solid var(--mg-line);
+  font-family: var(--mg-mono);
+  font-size: 9px;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--mg-muted);
+}
+
+#mg-refresh {
+  height: 26px;
+  padding: 0 11px;
+  border-radius: 0;
+  border: 1px solid var(--mg-bone);
+  background: transparent;
+  color: var(--mg-bone);
+  font: inherit;
+  font-family: var(--mg-mono);
+  font-size: 9px;
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+  cursor: pointer;
+}
+
+#mg-refresh:hover {
+  background: var(--mg-blood);
+  border-color: var(--mg-blood);
+  color: #fff;
+}
+
+/* ------------------------------------------------------------------ testing addon skin */
+html[data-morgue="1"] .at-panel,
+html[data-morgue="1"] .at-palette {
+  border-color: var(--mg-bone) !important;
+  border-radius: 0 !important;
+  background: var(--mg-obsidian) !important;
+  color: var(--mg-bone) !important;
+  box-shadow: 8px 8px 0 rgba(0, 0, 0, 0.5) !important;
+}
+
+html[data-morgue="1"] .at-panel-head,
+html[data-morgue="1"] .at-panel-title {
+  color: var(--mg-bone);
+  font-family: var(--mg-mono);
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+}
+
+html[data-morgue="1"] .at-bar-btn {
+  border-color: var(--mg-line-strong) !important;
+  border-radius: 0 !important;
+  background: var(--mg-obsidian) !important;
+  color: var(--mg-bone) !important;
+}
+
+#ui-toast {
+  background: var(--mg-obsidian) !important;
+  color: var(--mg-bone) !important;
+  border: 1px solid var(--mg-bone) !important;
+  border-left: 4px solid var(--mg-blood) !important;
+  border-radius: 0 !important;
+  box-shadow: 8px 8px 0 rgba(0, 0, 0, 0.55) !important;
+  font-family: var(--mg-mono) !important;
+}
+
+/* ------------------------------------------------------------------ stamp badge */
+#morgue-brand-badge {
+  position: fixed;
+  right: 12px;
+  bottom: 9px;
+  z-index: 2147483000;
+  pointer-events: none;
+  font-family: var(--mg-mono);
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.24em;
+  color: var(--mg-blood);
+  text-transform: uppercase;
+  transform: rotate(-1.5deg);
+}

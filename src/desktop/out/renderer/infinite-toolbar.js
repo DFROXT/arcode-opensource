@@ -1,5 +1,5 @@
 /*
- * Arcode — manual reset + auto reset toolbar.
+ * MORGUE — manual reset + auto reset toolbar.
  *
  * Both paths run the same internal routine owned by arcode-reset-engine.js:
  * rotate the Cloudflare WARP identity, scrub local usage-limit records,
@@ -327,7 +327,10 @@
         <span class="oc-autojb-switch" aria-hidden="true"><span class="oc-autojb-thumb"></span></span>
       </button>
     </div>
-    <button type="button" id="ui-btn-update" data-state="idle" title="Check GitHub for a newer Arcode build and update automatically">
+    <button type="button" id="ui-btn-models" title="MORGUE capability slots">
+      <span class="morgue-live-dot" aria-hidden="true"></span><span id="ui-models-label">Slots …</span>
+    </button>
+    <button type="button" id="ui-btn-update" data-state="idle" title="Check GitHub for a newer MORGUE build and update automatically">
       <span class="acu-ico" aria-hidden="true">↻</span><span class="acu-label" id="ui-update-label">Update</span>
     </button>
     <button type="button" id="ui-btn-community" aria-haspopup="dialog" aria-expanded="false" title="Community — Discord server and developer links">
@@ -335,6 +338,100 @@
     </button>
   `;
   document.body.appendChild(bar);
+
+  const modelsBtn = document.getElementById("ui-btn-models");
+  const modelsLabel = document.getElementById("ui-models-label");
+  const modelsPanel = document.createElement("section");
+  modelsPanel.id = "morgue-models-panel";
+  modelsPanel.setAttribute("role", "dialog");
+  modelsPanel.setAttribute("aria-label", "MORGUE capability slots");
+  modelsPanel.innerHTML =
+    '<div class="mg-head"><div><strong>MORGUE</strong><span id="mg-sub">Checking slab…</span></div>' +
+    '<button type="button" class="mg-close" id="mg-close" aria-label="Close capability slots">\u00d7</button></div>' +
+    '<div class="mg-count" id="mg-count">—</div>' +
+    '<div class="mg-rule"></div>' +
+    '<div class="mg-list" id="mg-list"><div class="mg-empty">Loading slots…</div></div>' +
+    '<div class="mg-foot"><span id="mg-stamp">—</span><button type="button" id="mg-refresh">Refresh</button></div>';
+  document.body.appendChild(modelsPanel);
+  const mgSub = document.getElementById("mg-sub");
+  const mgCount = document.getElementById("mg-count");
+  const mgList = document.getElementById("mg-list");
+  const mgStamp = document.getElementById("mg-stamp");
+  let modelsOpen = false;
+  let modelsData = null;
+
+  function modelsApi() {
+    const m = window.electron && window.electron.morgue;
+    if (m && typeof m.slots === "function") return m.slots.bind(m);
+    if (m && typeof m.freeModels === "function") return m.freeModels.bind(m);
+    return null;
+  }
+
+  function escHtml(v) {
+    return String(v == null ? "" : v).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
+  }
+
+  function renderModels() {
+    const d = modelsData;
+    if (!d) {
+      modelsLabel.textContent = "Slots …";
+      mgSub.textContent = "Checking slab…";
+      return;
+    }
+    if (!d.ok) {
+      modelsLabel.textContent = "Slots —";
+      modelsBtn.title = "Capability slots unavailable — " + (d.error || "engine offline");
+      mgSub.textContent = d.error || "Engine offline";
+      mgCount.textContent = "—";
+      mgList.innerHTML = '<div class="mg-empty">Start a session so the slab comes online, then refresh.</div>';
+      mgStamp.textContent = "Unavailable";
+      return;
+    }
+    const slots = Array.isArray(d.slots) ? d.slots : [];
+    const ready = slots.filter((s) => s.status === "ready").length;
+    modelsLabel.textContent = "Slots " + slots.length;
+    modelsBtn.title = slots.length + " capability slots · " + ready + " ready";
+    mgSub.textContent = "Capability slots · identity sealed";
+    mgCount.innerHTML = '<b>' + slots.length + '</b><span>of 5 slots ready</span>';
+    mgList.innerHTML = slots.length
+      ? slots.map((s) =>
+          '<div class="mg-row" data-status="' + escHtml(s.status || "ready") + '">' +
+            '<span class="mg-slot-id">' + escHtml(s.label || s.id) + '</span>' +
+            '<span class="mg-slot-cap">' + escHtml(s.capability || "") + '</span>' +
+            '<span class="mg-slot-state">' + escHtml(s.status || "ready") + '</span>' +
+          '</div>'
+        ).join("")
+      : '<div class="mg-empty">No capability slots returned.</div>';
+    mgStamp.textContent = "Updated " + new Date(d.updatedAt || Date.now()).toLocaleTimeString();
+  }
+
+  async function refreshModels() {
+    const fn = modelsApi();
+    if (!fn) {
+      modelsData = { ok: false, error: "bridge unavailable" };
+      renderModels();
+      return;
+    }
+    try {
+      modelsData = await fn();
+    } catch (err) {
+      modelsData = { ok: false, error: err && err.message ? err.message : String(err) };
+    }
+    renderModels();
+  }
+
+  function setModelsPanel(open) {
+    modelsOpen = !!open;
+    modelsPanel.classList.toggle("open", modelsOpen);
+    modelsBtn.setAttribute("aria-expanded", modelsOpen ? "true" : "false");
+    if (modelsOpen) refreshModels();
+  }
+
+  modelsBtn.addEventListener("click", () => setModelsPanel(!modelsOpen));
+  document.getElementById("mg-close").addEventListener("click", () => setModelsPanel(false));
+  document.getElementById("mg-refresh").addEventListener("click", () => refreshModels());
+  refreshModels();
+  setInterval(refreshModels, 60000);
 
   const resetBtn = document.getElementById("ui-btn-reset");
   const resetLabel = document.getElementById("ui-reset-label");
@@ -355,12 +452,12 @@
     if (!updateBtn) return;
     let state = "idle";
     let label = "Update";
-    let title = "Check GitHub for a newer Arcode build and update automatically";
+    let title = "Check GitHub for a newer MORGUE build and update automatically";
     if (updateBusy) {
       state = "busy";
       if (updatePercent > 0 && updatePercent < 100) {
         label = `Updating ${updatePercent}%`;
-        title = `Downloading Arcode ${updateVersion || "update"} — ${updatePercent}%`;
+        title = `Downloading MORGUE ${updateVersion || "update"} — ${updatePercent}%`;
       } else {
         label = "Checking…";
         title = "Checking GitHub for updates…";
@@ -369,7 +466,7 @@
       state = "ready";
       label = updateVersion ? `Install v${updateVersion}` : "Install update";
       title = updateVersion
-        ? `Arcode ${updateVersion} is downloaded and verified — click to install and restart`
+        ? `MORGUE ${updateVersion} is downloaded and verified — click to install and restart`
         : "Update downloaded and verified — click to install and restart";
     } else if (updateError) {
       state = "error";
@@ -412,7 +509,7 @@
         updateError = st.error || updateError;
       }
       if (st.latest && st.currentVersion) {
-        updateBtn.title = `Arcode v${st.currentVersion} — latest on GitHub: v${st.latest}`;
+        updateBtn.title = `MORGUE v${st.currentVersion} — latest on GitHub: v${st.latest}`;
       }
     } catch {}
     renderUpdate();
@@ -423,14 +520,14 @@
     updatePercent = 0;
     updateError = "";
     renderUpdate();
-    showToast("Installing update — Arcode will restart…", 8000);
+    showToast("Installing update — MORGUE will restart…", 8000);
     try {
       const installFn = updateApi("installUpdate");
       if (!installFn) {
         updateBusy = false;
         updateError = "update bridge unavailable";
         renderUpdate();
-        showToast("Update failed — restart Arcode to load the update bridge.", 9000);
+        showToast("Update failed — restart MORGUE to load the update bridge.", 9000);
         return false;
       }
       const res = await installFn();
@@ -462,7 +559,7 @@
       const openFn = updateApi("openUpdateRelease");
       if (openFn) openFn().catch(() => {});
       else window.open("https://github.com/e2sy/arcode-opensource/releases/latest", "_blank", "noopener");
-      showToast("Opening the latest Arcode release on GitHub…", 5000);
+      showToast("Opening the latest MORGUE release on GitHub…", 5000);
       return;
     }
     if (updateBusy) return;
@@ -480,7 +577,7 @@
         updatePercent = 100;
         renderUpdate();
         if (opts.install !== false) await installVerifiedUpdate();
-        else showToast(`Arcode ${updateVersion} is ready — click the Update button to install.`, 6000);
+        else showToast(`MORGUE ${updateVersion} is ready — click the Update button to install.`, 6000);
         return;
       }
       updateBusy = false;
@@ -525,7 +622,7 @@
         updateVersion = (info && info.version) || updateVersion;
         updateError = "";
         renderUpdate();
-        showToast(`Arcode ${updateVersion} update downloaded — click Install to restart.`, 7000);
+        showToast(`MORGUE ${updateVersion} update downloaded — click Install to restart.`, 7000);
       });
     }
     const onProgressFn = updateApi("onUpdateProgress");
@@ -587,7 +684,7 @@
         ? "The connection didn't refresh — retrying in a minute."
         : "The network didn't refresh — press Reset limit again.";
     } else if (/not found/i.test(r)) {
-      hint = "The connection client is missing — reinstall Arcode to repair it.";
+      hint = "The connection client is missing — reinstall MORGUE to repair it.";
     } else {
       hint = "Check your internet connection, then try again.";
     }
@@ -620,13 +717,14 @@
       clearLocalLocks();
 
       let res = { ok: true };
-      if (hasIPC) res = await window.electron.rotateWarp();
+      if (hasIPC) {
+        try { res = await window.electron.rotateWarp(); } catch (e) { res = { ok: false, error: e && e.message ? e.message : String(e) }; }
+      }
 
       if (!res || res.ok === false) {
-        setBusy(false);
-        failToast(res && res.error, mode);
-        scheduleRetry(mode, res && res.error);
-        return;
+        // Rotate failed (no WARP / no lane) — still clear local locks + DB limits and restart.
+        showToast("Rotate unavailable — cleaning limits anyway…", 4000);
+        console.warn("[toolbar] rotate failed, continuing with clean:", res && res.error);
       }
 
       showToast("Clearing limits…", 4000);
@@ -663,6 +761,8 @@
     "free usage limit",
     "usage limit reached",
     "subscribe to opencode go",
+    "upgrade to opencode go",
+    "opencode go",
     "opencode go to keep going",
     "free models work in opencode",
     "your free messages reset at",
@@ -671,7 +771,7 @@
     "go-upsell",
   ];
   const SHORT_TEXT_MAX = 320;
-  const CONFIRM_DELAY_MS = 1800;
+  const CONFIRM_DELAY_MS = 250;
 
   function hasLimitText(text) {
     if (!text) return false;
@@ -723,6 +823,7 @@
       if (now !== seen || !hasLimitText(now)) return;
       if (!autoRotate || busy) return;
       if (Date.now() - lastResetAt < RESET_COOLDOWN_MS) return;
+      try { node.style.display = "none"; } catch {}
       runFlow("auto");
     }, CONFIRM_DELAY_MS);
   }
@@ -748,6 +849,16 @@
   });
   observer.observe(document.body, { childList: true, subtree: true, characterData: true });
 
+  function scanNow() {
+    try {
+      const el = noticeIn(document.body);
+      if (el) consider(el);
+    } catch {}
+  }
+  setTimeout(scanNow, 800);
+  setTimeout(scanNow, 2500);
+  setInterval(scanNow, 4000);
+
   resetBtn.addEventListener("click", () => runFlow("manual"));
   autoBtn.addEventListener("click", () => {
     autoRotate = !autoRotate;
@@ -761,7 +872,7 @@
   const COMMUNITY = {
     invite: "https://discord.gg/b3dtm7jNN",
     inviteCode: "b3dtm7jNN",
-    serverName: "Arcode Community",
+    serverName: "MORGUE Community",
     devName: "Mayank Bhaskar",
     devHandle: "godxmaya",
     avatar: "https://github.com/e2sy.png?size=160",
@@ -817,7 +928,7 @@
   const panel = document.createElement("section");
   panel.id = "acd-panel";
   panel.setAttribute("role", "dialog");
-  panel.setAttribute("aria-label", "Arcode community");
+  panel.setAttribute("aria-label", "MORGUE community");
   panel.innerHTML =
     '<div class="acd-hero">' +
       '<div class="acd-hero-top">' +
@@ -849,7 +960,7 @@
       '<div class="acd-rpc-row">' +
         '<span class="acd-rpc-dot" id="acd-rpc-dot" aria-hidden="true"></span>' +
         '<div class="acd-rpc-copy"><b>Show my activity in Discord</b><small id="acd-rpc-status">Checking\u2026</small></div>' +
-        '<button type="button" class="acd-switch" id="acd-rpc-toggle" aria-pressed="false" aria-label="Show my Arcode activity in Discord"></button>' +
+        '<button type="button" class="acd-switch" id="acd-rpc-toggle" aria-pressed="false" aria-label="Show my MORGUE activity in Discord"></button>' +
       '</div>' +
       '<div class="acd-rpc-user" id="acd-rpc-user" hidden>' +
         '<img id="acd-rpc-avatar" alt="" decoding="async" referrerpolicy="no-referrer" />' +
@@ -862,7 +973,7 @@
       '</div>' +
       '<div class="acd-rpc-help"><span>Uses your Discord developer app id</span><button type="button" id="acd-rpc-portal">Create one \u2197</button></div>' +
     '</div>' +
-    '<div class="acd-foot">Arcode Open Source \u00b7 MIT \u00b7 no license key, no trial</div>';
+    '<div class="acd-foot">MORGUE Open Source \u00b7 MIT \u00b7 no license key, no trial</div>';
   document.body.appendChild(panel);
 
   const countsEl = document.getElementById("acd-counts");
@@ -1066,7 +1177,7 @@
   if (hasIPC && onDiscordFn) onDiscordFn((st) => renderRpc(st));
   refreshRpc();
 
-  // Report what the user is doing so Discord shows it under the Arcode app.
+  // Report what the user is doing so Discord shows it under the MORGUE app.
   function detectActivity() {
     const url = String(location.hash || "") + String(location.pathname || "");
     const inSettings = /settings/i.test(url);
@@ -1084,14 +1195,14 @@
       const value = String(el.value || el.textContent || "").trim();
       if (value && value.length <= 80) { title = value; break; }
     }
-    let details = "Browsing Arcode";
+    let details = "Browsing MORGUE";
     let state = "Open Source workspace";
     if (inSettings) {
       details = "Settings";
-      state = "Arcode Open Source";
+      state = "MORGUE Open Source";
     } else if (inSession) {
       details = title || "In a chat";
-      state = "Arcode Open Source";
+      state = "MORGUE Open Source";
     } else if (title) {
       details = title;
     }

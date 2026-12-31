@@ -1,6 +1,6 @@
 /*
  * arcode-testing-features.js
- * Experimental Arcode testing addon: Command Center, Fuel Gauge HUD,
+ * Experimental MORGUE testing addon: Command Center, Fuel Gauge HUD,
  * Prompt Queue and Addon Loader. Standalone file; loaded from index.html
  * by the lines marked "ARCODE TESTING ADDON". Nothing in the app bundle
  * is modified by this file.
@@ -746,6 +746,14 @@
       kv("Latest", up.latest || "up to date") +
       kv("State", upState);
 
+    var md = d.models || {};
+    var mdSlots = Array.isArray(md.slots) ? md.slots : [];
+    var modelsBody = md.ok
+      ? kv("Slots", String(mdSlots.length) + " / 5") +
+        kv("Identity", "sealed") +
+        '<div class="at-empty">' + mdSlots.slice(0, 5).map(function (m) { return esc(m.label || m.id); }).join(" · ") + '</div>'
+      : '<div class="at-empty">' + esc(md.error || "Engine offline") + '</div>';
+
     var appBody =
       kv("Version", (d.app && d.app.version) || "—") +
       kv("Engine", d.backend && d.backend.ok ? "connected" : "offline") +
@@ -761,6 +769,7 @@
       fuelCard("Qoder", usage ? "usage" : "idle", qdBody, "qd") +
       fuelCard("Reset", "", resetBody, "reset") +
       fuelCard("Update", upState, updateBody, "upd") +
+      fuelCard("Slots", md.ok ? (mdSlots.length + " slots") : "offline", modelsBody, "models") +
       fuelCard("App", "", appBody, "app") +
       "</div>" +
       '<div class="at-fuel-foot"><span class="at-fuel-stamp">' + esc(stamp) + '</span><span class="at-row at-row-gap">' +
@@ -783,7 +792,7 @@
   async function refreshFuel() {
     var seq = ++fuelSeq;
     var errors = [];
-    var data = { status: "loading", at: Date.now(), network: {}, freebuff: {}, qoder: {}, reset: {}, update: {}, app: {}, backend: {}, errors: errors };
+    var data = { status: "loading", at: Date.now(), network: {}, freebuff: {}, qoder: {}, reset: {}, update: {}, app: {}, backend: {}, models: {}, errors: errors };
     fuelData = data;
     renderFuel(data);
 
@@ -829,6 +838,16 @@
     } catch (e) { errors.push("app: " + errMsg(e)); }
 
     try {
+      var modelFn = window.electron && window.electron.morgue && window.electron.morgue.slots;
+      if (typeof modelFn === "function") {
+        var mr = await modelFn();
+        data.models = mr || { ok: false, error: "no data" };
+      } else {
+        data.models = { ok: false, error: "bridge unavailable" };
+      }
+    } catch (e) { data.models = { ok: false, error: errMsg(e) }; }
+
+    try {
       if (window.electron && typeof window.electron.arcodeBackend === "function") {
         var backend = await window.electron.arcodeBackend();
         data.backend = { ok: !!(backend && backend.ok) };
@@ -869,6 +888,7 @@
       reset: d.reset || {},
       update: d.update || {},
       app: d.app || {},
+      models: d.models || {},
       errors: d.errors || []
     };
     var text = JSON.stringify(summary, null, 2);
@@ -936,29 +956,50 @@
     return true;
   }
 
+  function vaultRead(path) {
+    var v = window.electron && window.electron.morgue;
+    if (!v || typeof v.readAsset !== "function") return Promise.resolve(null);
+    return v.readAsset(path).then(function (res) {
+      return res && res.ok && typeof res.text === "string" ? res.text : null;
+    }).catch(function () { return null; });
+  }
+
   function loadAddonScript(entry, force) {
-    return new Promise(function (resolve) {
-      var id = entry.id;
-      var existing = addonsState.loaded[id];
-      if (existing && existing.ok && !force) { resolve(existing); return; }
-      if (existing && existing.script) {
-        try { existing.script.remove(); } catch (e) {}
-      }
-      var script = document.createElement("script");
-      script.src = new URL(ADDONS_BASE + entry.entry, location.href).href + "?t=" + Date.now();
-      script.async = true;
-      script.setAttribute("data-at-addon", id);
-      addonsState.loaded[id] = { script: script, ok: false, error: "loading" };
-      script.onload = function () {
+    var id = entry.id;
+    var existing = addonsState.loaded[id];
+    if (existing && existing.ok && !force) return Promise.resolve(existing);
+    if (existing && existing.script) {
+      try { existing.script.remove(); } catch (e) {}
+    }
+    addonsState.loaded[id] = { script: null, ok: false, error: "loading" };
+    return vaultRead(ADDONS_BASE + entry.entry).then(function (source) {
+      if (source != null) {
+        var inline = document.createElement("script");
+        inline.setAttribute("data-at-addon", id);
+        inline.textContent = source + "\n//# sourceURL=" + ADDONS_BASE + entry.entry;
+        try { document.head.appendChild(inline); } catch (e) {}
+        try { inline.remove(); } catch (e) {}
         var def = addonsState.defs[id];
-        addonsState.loaded[id] = { script: script, ok: !!def, error: def ? "" : "script loaded but did not register" };
-        resolve(addonsState.loaded[id]);
-      };
-      script.onerror = function () {
-        addonsState.loaded[id] = { script: script, ok: false, error: "failed to load script" };
-        resolve(addonsState.loaded[id]);
-      };
-      document.head.appendChild(script);
+        addonsState.loaded[id] = { script: null, ok: !!def, error: def ? "" : "script loaded but did not register" };
+        return addonsState.loaded[id];
+      }
+      return new Promise(function (resolve) {
+        var script = document.createElement("script");
+        script.src = new URL(ADDONS_BASE + entry.entry, location.href).href + "?t=" + Date.now();
+        script.async = true;
+        script.setAttribute("data-at-addon", id);
+        addonsState.loaded[id] = { script: script, ok: false, error: "loading" };
+        script.onload = function () {
+          var d2 = addonsState.defs[id];
+          addonsState.loaded[id] = { script: script, ok: !!d2, error: d2 ? "" : "script loaded but did not register" };
+          resolve(addonsState.loaded[id]);
+        };
+        script.onerror = function () {
+          addonsState.loaded[id] = { script: script, ok: false, error: "failed to load script" };
+          resolve(addonsState.loaded[id]);
+        };
+        document.head.appendChild(script);
+      });
     });
   }
 
@@ -990,10 +1031,16 @@
     addonsState.error = "";
     renderAddons();
     try {
-      var url = new URL(ADDONS_BASE + "addons.json", location.href).href + "?t=" + Date.now();
-      var res = await fetch(url, { cache: "no-store" });
-      if (!res.ok) throw new Error("manifest HTTP " + res.status);
-      var manifest = await res.json();
+      var manifestText = await vaultRead(ADDONS_BASE + "addons.json");
+      var manifest;
+      if (manifestText != null) {
+        manifest = JSON.parse(manifestText);
+      } else {
+        var url = new URL(ADDONS_BASE + "addons.json", location.href).href + "?t=" + Date.now();
+        var res = await fetch(url, { cache: "no-store" });
+        if (!res.ok) throw new Error("manifest HTTP " + res.status);
+        manifest = await res.json();
+      }
       var list = Array.isArray(manifest) ? manifest : (manifest && Array.isArray(manifest.addons) ? manifest.addons : []);
       addonsState.manifest = list.filter(function (a) { return a && a.id && a.entry; });
       addonsState.status = "ready";
@@ -1204,7 +1251,7 @@
       <button type="button" class="at-btn at-btn-ghost at-btn-s" data-at-act="addons-reload">Reload addons</button>
     </div>
     <div id="at-addons-surfaces" class="at-addons-surfaces"></div>
-    <p class="at-hint">Addons live in <code>arcode-testing-addons/</code> next to index.html and are listed in <code>addons.json</code>. Turn one off to unload its script, surfaces and palette commands.</p>
+    <p class="at-hint">Addons live in the encrypted vault and are listed in <code>addons.json</code>. Turn one off to unload its script, surfaces and palette commands.</p>
   </div>
 </aside>`;
   }
@@ -1495,6 +1542,8 @@
     document.addEventListener("click", onClickDelegate);
     document.addEventListener("change", onChangeDelegate);
     window.ArcodeTesting = api;
+    window.MorgueTesting = api;
+    window.MORGUETesting = api;
   }
 
   if (document.body) init();
