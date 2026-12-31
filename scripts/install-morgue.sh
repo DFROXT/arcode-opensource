@@ -16,6 +16,7 @@
 #   MORGUE_NO_ANIM=1     plain log output (CI)
 #   MORGUE_SKIP_WARP=1   skip best-effort Cloudflare WARP proxy setup
 set -euo pipefail
+export GIT_TERMINAL_PROMPT=0
 
 REPO="${MORGUE_REPO:-DFROXT/arcode-opensource}"
 REF="${MORGUE_REF:-main}"
@@ -220,25 +221,21 @@ warp_setup() {
         echo "warp setup skipped (MORGUE_SKIP_WARP=1)"; return 0
     fi
     if ! command -v warp-cli >/dev/null 2>&1; then
-        echo "warp-cli not installed — MORGUE will use direct egress"; return 0
+        echo "warp-cli not installed — direct egress"; return 0
     fi
-    local st
-    st=$(warp-cli --accept-tos status 2>&1 || true)
-    echo "warp status: $st"
-    if printf '%s' "$st" | grep -qiE 'connected|connecting|connected'; then
-        # Best effort: proxy lane on 127.0.0.1:40000 for the engine bridge.
-        warp-cli --accept-tos mode proxy >/dev/null 2>&1 || true
-        warp-cli --accept-tos proxy port 40000 >/dev/null 2>&1 || true
-        local cfg
-        cfg=$(warp-cli --accept-tos settings 2>&1 || true)
+    local st cfg
+    st=$(timeout 4 warp-cli --accept-tos status 2>&1 || true)
+    echo "warp status: $(printf '%s' "$st" | head -n 1)"
+    if printf '%s' "$st" | grep -qiE 'connected|connecting'; then
+        timeout 4 warp-cli --accept-tos mode proxy >/dev/null 2>&1 || true
+        timeout 4 warp-cli --accept-tos proxy port 40000 >/dev/null 2>&1 || true
+        cfg=$(timeout 4 warp-cli --accept-tos settings 2>&1 || true)
         if printf '%s' "$cfg" | grep -qi 'WarpProxy on port 40000'; then
-            echo "WARP proxy ready on 127.0.0.1:40000"; return 0
+            echo "WARP proxy ready 127.0.0.1:40000"; return 0
         fi
-        echo "WARP detected — proxy mode will be configured on first rotation"
-        return 0
+        echo "WARP detected; proxy lane on next rotation"; return 0
     fi
-    echo "WARP installed but not connected — registration/connect handled by the app"
-    return 0
+    echo "WARP present but not connected"; return 0
 }
 
 wire_launcher() {
