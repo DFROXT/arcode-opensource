@@ -16,8 +16,26 @@ import { spawn, spawnSync } from "node:child_process";
 const STATE = process.env.MORGUE_STATE_DIR || path.join(process.env.XDG_STATE_HOME || path.join(os.homedir(), ".local/state"), "morgue");
 const DIR = path.join(STATE, "demo");
 const SFX = path.join(STATE, "sfx");
-const FONT = "/usr/share/fonts/truetype/lato/Lato-Black.ttf";
-const FONT_B = "/usr/share/fonts/truetype/lato/Lato-Bold.ttf";
+function pickFont(...cands) {
+  for (const c of cands) { try { if (fs.existsSync(c)) return c; } catch {} }
+  try {
+    const r = spawnSync("fc-match", ["-f", "%{file}", "sans:bold"], { encoding: "utf8", timeout: 3000 });
+    if (r.status === 0 && r.stdout && fs.existsSync(r.stdout.trim())) return r.stdout.trim();
+  } catch {}
+  return cands[0];
+}
+const FONT = pickFont(
+  "/usr/share/fonts/truetype/lato/Lato-Black.ttf",
+  "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
+  "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+  "/usr/share/fonts/truetype/humor-sans/Humor-Sans.ttf",
+);
+const FONT_B = pickFont(
+  "/usr/share/fonts/truetype/lato/Lato-Bold.ttf",
+  "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
+  "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+  FONT,
+);
 const BLOOD = "0xc1121f";
 const TTS_KEY = process.env.GEMINI_API_KEY || process.env.MORGUE_GEMINI_KEY || readTtsKey();
 // key lives in ~/.local/state/morgue/gemini.key (or env) — never in source

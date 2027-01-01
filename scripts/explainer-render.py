@@ -25,10 +25,28 @@ SAGE = (62, 207, 142)
 CYAN = (86, 180, 233)
 GOLD = (233, 178, 74)
 
-FB = "/usr/share/fonts/truetype/lato/Lato-Black.ttf"
-FBO = "/usr/share/fonts/truetype/lato/Lato-Bold.ttf"
-FR = "/usr/share/fonts/truetype/lato/Lato-Regular.ttf"
-FM = "/usr/share/fonts/truetype/lato/Lato-Medium.ttf"
+def _pick_font(*cands):
+    for c in cands:
+        if os.path.exists(c):
+            return c
+    return cands[0]
+
+FB = _pick_font("/usr/share/fonts/truetype/lato/Lato-Black.ttf",
+                "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
+                "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+                "/usr/share/fonts/truetype/humor-sans/Humor-Sans.ttf")
+FBO = _pick_font("/usr/share/fonts/truetype/lato/Lato-Bold.ttf",
+                 "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
+                 "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+                 FB)
+FR = _pick_font("/usr/share/fonts/truetype/lato/Lato-Regular.ttf",
+                "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
+                "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+                FB)
+FM = _pick_font("/usr/share/fonts/truetype/lato/Lato-Medium.ttf",
+                "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
+                "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+                FBO)
 
 TITLE = "MORGUE"
 TAGLINE = "WHERE DEAD CODE WAKES UP"
@@ -98,7 +116,13 @@ _fonts = {}
 def F(path, size):
     k = (path, size)
     if k not in _fonts:
-        _fonts[k] = ImageFont.truetype(path, size)
+        try:
+            _fonts[k] = ImageFont.truetype(path, size)
+        except OSError:
+            try:
+                _fonts[k] = ImageFont.load_default(size=size)
+            except TypeError:
+                _fonts[k] = ImageFont.load_default()
     return _fonts[k]
 
 def clamp(x):
