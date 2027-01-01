@@ -546,7 +546,7 @@ const COMMANDS = [
   { name: "restart",     args: "",              desc: "Restart the engine service" },
   { name: "connect",     args: "",              desc: "Engine link and capability status" },
   { name: "pair",        args: "",              desc: "Pair device links" },
-  { name: "update",      args: "",              desc: "How to update MORGUE" },
+  { name: "update",      args: "",              desc: "Pull latest repo and update MORGUE" },
   { name: "highlights",  args: "",              desc: "Show release highlights" },
   { name: "variants",    args: "",              desc: "Model variants" },
   { name: "worktrees",   args: "",              desc: "Manage git worktrees" },
@@ -1337,18 +1337,67 @@ function pairDevice() {
   openPager("PAIR DEVICE", out || "no pairing links returned");
 }
 
-function updateInfo() {
+function updateMorgue() {
+  const candidates = [
+    process.env.MORGUE_SRC,
+    path.join(os.homedir(), ".local/share/morgue-src"),
+    process.cwd(),
+  ].filter(Boolean);
+  let src = candidates.find((d) => {
+    try {
+      return fs.existsSync(path.join(d, "scripts/morgue-tui.mjs")) && fs.existsSync(path.join(d, ".git"));
+    } catch { return false; }
+  });
+  if (!src) {
+    src = path.join(os.homedir(), ".local/share/morgue-src");
+    try { fs.mkdirSync(path.dirname(src), { recursive: true }); } catch {}
+    const clone = spawnSync("git", ["clone", "--depth", "1", "--branch", "main", "https://github.com/DFROXT/arcode-opensource.git", src], { encoding: "utf8", timeout: 120000 });
+    if (clone.status !== 0) {
+      openPager("UPDATE", "Update failed — could not fetch the MORGUE repo.\n\n" + String(clone.stderr || clone.stdout || "git clone failed").slice(0, 1200));
+      return;
+    }
+  }
+  const pull = spawnSync("git", ["-C", src, "pull", "--ff-only"], { encoding: "utf8", timeout: 60000 });
+  const rev = spawnSync("git", ["-C", src, "rev-parse", "--short", "HEAD"], { encoding: "utf8", timeout: 5000 });
+  let appDir = path.dirname(process.argv[1] || process.cwd());
+  try { appDir = path.dirname(fs.realpathSync(process.argv[1] || process.cwd())); } catch {}
+  const copied = [];
+  const copyIf = (relSrc, dst) => {
+    try {
+      const s = path.join(src, ...relSrc.split("/"));
+      if (!fs.existsSync(s)) return;
+      if (path.resolve(s) === path.resolve(dst)) return;
+      if (!fs.existsSync(path.dirname(dst))) return;
+      fs.copyFileSync(s, dst);
+      copied.push(path.basename(dst));
+    } catch {}
+  };
+  copyIf("scripts/morgue-tui.mjs", path.join(appDir, "morgue-tui.mjs"));
+  copyIf("packaging/egress-bridge.mjs", path.join(appDir, "desktop-pkg", "resources", "egress-bridge.mjs"));
+  try {
+    const prompt = path.join(src, "a.md");
+    const gd = path.join(os.homedir(), ".config", "opencode", "AGENTS.md");
+    if (fs.existsSync(prompt) && !(fs.existsSync(gd) && fs.readFileSync(gd).equals(fs.readFileSync(prompt)))) {
+      fs.mkdirSync(path.dirname(gd), { recursive: true });
+      fs.copyFileSync(prompt, gd);
+      copied.push("AGENTS.md");
+    }
+  } catch {}
   const lines = [
-    "current build   MORGUE " + VERSION,
+    "MORGUE update",
     "",
-    "Update with the one-line installer:",
-    "  curl -fsSL https://raw.githubusercontent.com/DFROXT/arcode-opensource/main/scripts/install-morgue.sh | bash",
+    "source     " + src,
+    "commit     " + (String(rev.stdout || "").trim() || "unknown"),
+    "git        " + (pull.status === 0 ? "up to date" : "pull failed: " + (String(pull.stderr || "").trim().split("\n").pop() || "error")),
+    "updated    " + (copied.length ? copied.join(", ") : "nothing new"),
     "",
-    "Dirty local source trees are updated in place by the installer;",
-    "existing sessions, checkpoints and preferences are preserved.",
+    "Restart m (Ctrl+E) to load the new build.",
+    "Existing sessions, checkpoints and preferences are preserved.",
   ];
   openPager("UPDATE", lines.join("\n"));
+  invalidate();
 }
+function updateInfo() { updateMorgue(); }
 
 function highlightsPager() {
   const lines = [

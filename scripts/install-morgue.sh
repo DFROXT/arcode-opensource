@@ -215,6 +215,15 @@ install_tui() {
     cp -- "$tui" "$PREFIX/lib/arcode/morgue-tui.mjs"
     chmod 644 -- "$PREFIX/lib/arcode/morgue-tui.mjs"
     node --check "$PREFIX/lib/arcode/morgue-tui.mjs"
+    local prompt="$SRC/a.md"
+    local gdir="$HOME/.config/opencode"
+    if [ -f "$prompt" ]; then
+        mkdir -p -- "$gdir"
+        if [ ! -f "$gdir/AGENTS.md" ] || ! cmp -s "$prompt" "$gdir/AGENTS.md"; then
+            cp -- "$prompt" "$gdir/AGENTS.md"
+            echo "global prompt synced: $gdir/AGENTS.md"
+        fi
+    fi
 }
 
 warp_setup() {
