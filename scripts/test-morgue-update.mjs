@@ -19,6 +19,10 @@ assert.match(tui, /updateMorgue\(\{ headless: true \}\)/, "slash update runs hea
 assert.match(tui, /function relaunchTui\(\)/, "TUI relaunch helper present");
 assert.match(tui, /spawnSync\(process\.execPath, process\.argv\.slice\(1\)/, "relaunch re-execs new build");
 assert.match(tui, /setTimeout\(\(\) => relaunchTui\(\), 320\)/, "/update auto-reloads after sync");
+assert.match(tui, /Stay on the alternate screen while the new build boots/, "relaunch keeps alternate screen");
+const relaunchBody = tui.slice(tui.indexOf("function relaunchTui()"), tui.indexOf("function commandUpdate()"));
+assert.ok(!relaunchBody.includes("1049l"), "relaunch does not expose underlying terminal/opencode screen");
+assert.ok(!relaunchBody.includes("?25h"), "relaunch keeps cursor hidden through boot");
 assert.match(tui, /copyIf\("scripts\/morgue-studio\.mjs"/, "update copies studio module");
 assert.match(tui, /copyIf\("scripts\/explainer-render\.py"/, "update copies renderer");
 assert.match(tui, /Installed files were left untouched/, "failed pull aborts without clobbering install");

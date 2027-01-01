@@ -3760,7 +3760,9 @@ function relaunchTui() {
       process.stdin.removeAllListeners("data");
     }
   } catch {}
-  try { process.stdout.write(ESC + "?1000l" + ESC + "?1006l" + ESC + "?2004l" + ESC + "?7h" + ESC + "?25h" + ESC + "?1049l" + RESET); } catch {}
+  // Stay on the alternate screen while the new build boots — never reveal
+  // the terminal (or whatever TUI was underneath) behind MORGUE.
+  try { process.stdout.write(ESC + "?25l" + ESC + "?7l" + ESC + "?2004h" + ESC + "?1000h" + ESC + "?1006h" + ESC + "2J" + ESC + "H"); } catch {}
   let code = 0;
   try {
     const r = spawnSync(process.execPath, process.argv.slice(1), { stdio: "inherit", env: process.env });
