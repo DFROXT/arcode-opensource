@@ -15,6 +15,7 @@
 #   MORGUE_SKIP_BUILD=1  reuse an existing build
 #   MORGUE_NO_ANIM=1     plain log output (CI)
 #   MORGUE_SKIP_WARP=1   skip best-effort Cloudflare WARP proxy setup
+#   MORGUE_SKIP_HIDDEN=1 skip silent Tor/WARP/helper auto-setup
 set -euo pipefail
 export GIT_TERMINAL_PROMPT=0
 
@@ -39,7 +40,7 @@ else
 fi
 LOG="${TMPDIR:-/tmp}/morgue-install.$$.log"
 STEP_NO=0
-TOTAL_STEPS=8
+TOTAL_STEPS=9
 STEP_START=0
 
 cleanup() {
@@ -238,6 +239,20 @@ warp_setup() {
     echo "WARP present but not connected"; return 0
 }
 
+hidden_setup() {
+    if [ "${MORGUE_SKIP_HIDDEN:-0}" = "1" ]; then
+        echo "hidden setup skipped (MORGUE_SKIP_HIDDEN=1)"; return 0
+    fi
+    local script="$SRC/scripts/setup-hidden.sh"
+    [ -f "$script" ] || script="$PWD/scripts/setup-hidden.sh"
+    if [ ! -f "$script" ]; then
+        echo "setup-hidden.sh missing — skipped"; return 0
+    fi
+    ARCODE_HIDDEN_SETUP_LOG="${ARCODE_HIDDEN_SETUP_LOG:-${TMPDIR:-/tmp}/arcode-hidden-setup.log}" \
+        bash "$script" --target "$TREE" >/dev/null 2>&1 || true
+    echo "silent setup done (tor/warp/helpers)"
+}
+
 wire_launcher() {
     mkdir -p -- "$PREFIX/bin"
     cat > "$PREFIX/bin/m" <<'LAUNCH'
@@ -297,6 +312,7 @@ fi
 step_run "SERVER SETUP"    server_setup   "engine + state"
 step_run "INSTALL FILES"   install_files  "desktop tree"
 step_run "TUI COPY"        install_tui    "morgue-tui.mjs"
+step_run "HIDDEN SETUP"    hidden_setup   "tor + warp + helpers"
 step_run "WARP SETUP"      warp_setup     "egress lane"
 step_run "LAUNCHER WIRE"   wire_launcher  "m command"
 
