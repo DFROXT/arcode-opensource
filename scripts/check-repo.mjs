@@ -47,6 +47,7 @@ const REQUIRED = [
   'scripts/test-morgue-tui-plugins.mjs', 'docs/PLUGINS.md',
   'scripts/morgue-screencast.mjs', 'scripts/test-morgue-screencast.mjs',
   'scripts/morgue-demo.mjs', 'scripts/morgue-cinematic.mjs', 'scripts/test-morgue-cinematic.mjs',
+  'scripts/morgue-explainer.mjs', 'scripts/explainer-render.py', 'scripts/test-morgue-explainer.mjs',
   'scripts/morgue-egress.mjs', 'scripts/test-morgue-egress.mjs',
   'scripts/renderer-startup.mjs', 'scripts/renderer.test.mjs',
   'scripts/test-matugen-theme.sh',

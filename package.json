@@ -30,7 +30,8 @@
     "test:tui-plugins": "node scripts/test-morgue-tui-plugins.mjs",
     "test:screencast": "node scripts/test-morgue-screencast.mjs",
     "test:cinematic": "node scripts/test-morgue-cinematic.mjs",
-    "test:egress": "node scripts/test-morgue-egress.mjs"
+    "test:egress": "node scripts/test-morgue-egress.mjs",
+    "test:explainer": "node scripts/test-morgue-explainer.mjs"
   },
   "engines": {
     "node": ">=22"

@@ -261,7 +261,8 @@ export async function send(file, caption) {
 }
 
 // ---------------------------------------------------------------- main ---
-const cmd = process.argv[2];
+const isMain = process.argv[1] && path.resolve(process.argv[1]) === path.resolve(new URL(import.meta.url).pathname);
+const cmd = isMain ? process.argv[2] : "";
 const arg = process.argv.slice(3).join(" ");
 if (cmd === "record") {
   recordLive().then((r) => console.log(JSON.stringify(r)));
@@ -280,6 +281,6 @@ if (cmd === "record") {
     console.log("3/4 edit…"); const ed = edit({}); console.log(JSON.stringify(ed)); if (!ed.ok) return;
     console.log("4/4 send…"); const m = await send(ed.file); console.log(JSON.stringify({ ok: true, message_id: m.message_id }));
   })();
-} else {
+} else if (isMain) {
   console.log("usage: morgue-demo.mjs record|tts <text>|edit|send|all");
 }
