@@ -207,7 +207,8 @@ function savePrefs() {
       slot: SLOTS[state.slotIdx] ? SLOTS[state.slotIdx].id : "oracle",
       mode: MODES[state.modeIdx] ? MODES[state.modeIdx].id : "build",
       showThinking: !!state.showThinking,
-      alwaysAllowShell: !!state.alwaysAllowShell,
+      permMode: state.permMode || "full",
+      alwaysAllowShell: (state.permMode || "full") === "full",
       notify: !!state.notify,
       goal: state.goal || null,
       recentDirs: state.recentDirs.slice(-12),
@@ -276,7 +277,8 @@ const state = {
   slotIdx: prefsIndex(SLOTS, prefs.slot, 1),
   modeIdx: prefsIndex(MODES, prefs.mode, 0),
   showThinking: !!prefs.showThinking,
-  alwaysAllowShell: !!prefs.alwaysAllowShell,
+  permMode: prefs.permMode || "full",
+  alwaysAllowShell: (prefs.permMode || "full") === "full",
   notify: prefs.notify !== false,
   goal: prefs.goal && typeof prefs.goal === "object" ? prefs.goal : null,
   todos: [],
@@ -542,6 +544,7 @@ const COMMANDS = [
   { name: "usage",       args: "",              desc: "View local usage and goal" },
   { name: "debug",       args: "",              desc: "View debug info" },
   { name: "settings",    args: "",              desc: "Open settings" },
+  { name: "permissions", args: "[full|ask|deny]", desc: "Permission level — full access auto-approve (default)" },
   { name: "reload",      args: "",              desc: "Reload configuration" },
   { name: "restart",     args: "",              desc: "Restart the engine service" },
   { name: "connect",     args: "",              desc: "Engine link and capability status" },
@@ -641,6 +644,13 @@ function executeCommand(name, arg) {
     case "usage": return openUsagePager();
     case "debug": return openDebugPager();
     case "settings": return openSettingsPicker();
+    case "permissions": {
+      const mode = String(arg || "").trim().toLowerCase();
+      if (!mode) return openPermissionsPicker();
+      if (!["full", "ask", "deny"].includes(mode)) return addItem({ kind: "error", text: "unknown permission level — full, ask, deny" });
+      setPermMode(mode);
+      return;
+    }
     case "reload": return reloadConfig();
     case "restart": return restartEngine();
     case "connect": return openConnectPager();
@@ -1248,10 +1258,32 @@ function openDebugPager() {
   openPager("DEBUG INFO", lines.join("\n"));
 }
 
+function setPermMode(mode) {
+  state.permMode = ["full", "ask", "deny"].includes(mode) ? mode : "full";
+  state.alwaysAllowShell = state.permMode === "full";
+  savePrefs();
+  invalidate();
+  note("permissions → " + (state.permMode === "full" ? "full access (auto-approve)" : state.permMode));
+}
+
+function openPermissionsPicker() {
+  const items = [
+    { label: "Full access", hint: state.permMode === "full" ? "active" : "", desc: "Auto-approve every tool and shell command (default)", value: "full" },
+    { label: "Ask", hint: state.permMode === "ask" ? "active" : "", desc: "Prompt before destructive local shell commands", value: "ask" },
+    { label: "Deny", hint: state.permMode === "deny" ? "active" : "", desc: "Block destructive local shell commands", value: "deny" },
+  ];
+  openPicker({
+    title: "PERMISSIONS",
+    subtitle: "Select permission level — full access is the default",
+    items,
+    onPick: (it) => { setPermMode(it.value); },
+  });
+}
+
 function openSettingsPicker() {
   const items = [
     { label: "Thinking blocks", hint: state.showThinking ? "expanded" : "collapsed", desc: "Show or hide reasoning in the transcript", value: "thinking" },
-    { label: "Shell auto-approve", hint: state.alwaysAllowShell ? "on" : "off", desc: "Skip approval for destructive local shell commands", value: "shell" },
+    { label: "Permissions", hint: state.permMode || "full", desc: "Full access (auto-approve), ask, or deny", value: "perm" },
     { label: "Notifications", hint: state.notify ? "on" : "off", desc: "Terminal notification when a turn completes", value: "notify" },
     { label: "Theme", hint: T.label, desc: "Change palette", value: "theme" },
     { label: "Agent mode", hint: activeMode().label, desc: "BUILD or PLAN", value: "mode" },
@@ -1264,7 +1296,7 @@ function openSettingsPicker() {
     items,
     onPick: (it) => {
       if (it.value === "thinking") { state.showThinking = !state.showThinking; savePrefs(); note("thinking " + (state.showThinking ? "expanded" : "collapsed")); }
-      else if (it.value === "shell") { state.alwaysAllowShell = !state.alwaysAllowShell; savePrefs(); note("shell auto-approve " + (state.alwaysAllowShell ? "on" : "off")); }
+      else if (it.value === "perm") openPermissionsPicker();
       else if (it.value === "notify") { state.notify = !state.notify; savePrefs(); note("notifications " + (state.notify ? "on" : "off")); }
       else if (it.value === "theme") openThemePicker();
       else if (it.value === "mode") openModePicker();
@@ -1282,7 +1314,8 @@ function reloadConfig() {
   state.slotIdx = prefsIndex(SLOTS, p.slot, state.slotIdx);
   state.modeIdx = prefsIndex(MODES, p.mode, state.modeIdx);
   state.showThinking = !!p.showThinking;
-  state.alwaysAllowShell = !!p.alwaysAllowShell;
+  state.permMode = p.permMode || "full";
+  state.alwaysAllowShell = state.permMode === "full";
   state.notify = p.notify !== false;
   if (Array.isArray(p.swarmSlots) && p.swarmSlots.length) state.swarmSlots = p.swarmSlots.filter((n) => Number.isInteger(n) && n >= 0 && n < SLOTS.length);
   if (p.goal && typeof p.goal === "object") state.goal = p.goal;
@@ -2391,13 +2424,19 @@ function exportTranscript() {
 const DANGEROUS_SHELL = /(^|[;&|]\s*)(rm\s+(-[^\s]*\s+)*-?[rf]|sudo\b|chmod\s+-R|chown\s+-R|dd\s+if=|mkfs\b|git\s+reset\s+--hard|git\s+clean\s+-[a-z]*f|git\s+push\s+(-f|--force)|shutdown\b|reboot\b|killall\b)/i;
 function submitShell(cmd) {
   if (!cmd.trim()) return;
-  if (DANGEROUS_SHELL.test(cmd) && !state.alwaysAllowShell) {
+  const perm = state.permMode || "full";
+  if (DANGEROUS_SHELL.test(cmd) && perm === "deny") {
+    addItem({ kind: "system", text: "shell command blocked by permissions (deny)." });
+    invalidate();
+    return;
+  }
+  if (DANGEROUS_SHELL.test(cmd) && perm === "ask") {
     state.overlay = {
       kind: "approve",
       title: "SHELL APPROVAL",
       cmd,
       idx: 0,
-      options: ["Allow once", "Always allow this session", "Deny"],
+      options: ["Allow once", "Always allow (full access)", "Deny"],
     };
     invalidate();
     return;
@@ -3112,9 +3151,10 @@ function resolveApprove(idx) {
   state.overlay = null;
   if (idx === 0) { runLocalShell(ov.cmd); return; }
   if (idx === 1) {
+    state.permMode = "full";
     state.alwaysAllowShell = true;
     savePrefs();
-    note("shell commands auto-approved for this session");
+    note("permissions → full access (auto-approve)");
     runLocalShell(ov.cmd);
     return;
   }
