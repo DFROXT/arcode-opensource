@@ -42,6 +42,7 @@ const REQUIRED = [
   'scripts/test-qoder-auth.mjs', 'scripts/test-linux-egress.mjs',
   'scripts/test-fetch-engine.mjs', 'scripts/test-tor-prompt.mjs',
   'scripts/smoke-linux-engine.mjs',
+  'scripts/morgue-advanced.mjs', 'scripts/test-morgue-advanced.mjs',
   'scripts/renderer-startup.mjs', 'scripts/renderer.test.mjs',
   'scripts/test-matugen-theme.sh',
   'docs/renderer-verification.md', 'docs/DESKTOP-THEME.md',

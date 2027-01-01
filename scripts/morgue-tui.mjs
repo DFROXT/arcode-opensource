@@ -13,6 +13,7 @@ import process from "node:process";
 import fs from "node:fs";
 import path from "node:path";
 import os from "node:os";
+import * as ADV from "./morgue-advanced.mjs";
 
 const ESC = "\x1b[";
 const RESET = ESC + "0m";
@@ -212,6 +213,10 @@ function savePrefs() {
       permMode: state.permMode || "full",
       alwaysAllowShell: (state.permMode || "full") === "full",
       limitTiming: state.limitTiming || null,
+      minimal: !!state.minimal,
+      autoMode: !!state.autoMode,
+      routerMode: state.routerMode || "manual",
+      lastBenchmark: state.lastBenchmark || null,
       workspaceSessions: state.workspaceSessions || {},
       sessionPins: state.sessionPins || {},
       notify: !!state.notify,
@@ -285,6 +290,12 @@ const state = {
   permMode: prefs.permMode || "full",
   alwaysAllowShell: (prefs.permMode || "full") === "full",
   limitTiming: (prefs.limitTiming && typeof prefs.limitTiming === "object") ? prefs.limitTiming : { lastHitAt: 0, lastOkAt: 0, cooldownMs: 0, samples: [] },
+  minimal: !!prefs.minimal,
+  autoMode: !!prefs.autoMode,
+  routerMode: prefs.routerMode === "auto" ? "auto" : "manual",
+  lastBenchmark: prefs.lastBenchmark || null,
+  tasks: [],
+  bgChildren: new Map(),
   notify: prefs.notify !== false,
   goal: prefs.goal && typeof prefs.goal === "object" ? prefs.goal : null,
   todos: [],
@@ -556,6 +567,34 @@ const COMMANDS = [
   { name: "debug",       args: "",              desc: "View debug info" },
   { name: "settings",    args: "",              desc: "Open settings" },
   { name: "permissions", args: "[full|ask|deny]", desc: "Permission level — full access auto-approve (default)" },
+  { name: "minimal",     args: "[on|off]",      desc: "Toggle minimal UI mode" },
+  { name: "auto",        args: "[prompt]",      desc: "Autonomous agent mode" },
+  { name: "router",      args: "[auto|manual]", desc: "Model routing settings" },
+  { name: "benchmark",   args: "[--live]",      desc: "Benchmark available models" },
+  { name: "memory",      args: "[list|add|search|clear]", desc: "Manage persistent memory" },
+  { name: "context",     args: "[status|compact|clear]", desc: "Context usage and management" },
+  { name: "queue",       args: "[list|clear|<prompt>]", desc: "Background task queue" },
+  { name: "tasks",       args: "[cancel <id>]", desc: "View background agent tasks" },
+  { name: "process",     args: "",              desc: "Running process manager" },
+  { name: "ports",       args: "",              desc: "Port monitoring" },
+  { name: "backup",      args: "[name]",        desc: "Create project backup" },
+  { name: "restore",     args: "[latest|id|name]", desc: "Restore project backup" },
+  { name: "test",        args: "",              desc: "Run project tests" },
+  { name: "security",    args: "",              desc: "Security analysis" },
+  { name: "audit",       args: "",              desc: "Project audit" },
+  { name: "explain",     args: "[file|text]",   desc: "Explain selected code" },
+  { name: "refactor",    args: "[file|text]",   desc: "Refactor selected code" },
+  { name: "generate",    args: "[prompt]",      desc: "Generate project components" },
+  { name: "doctor",      args: "[--repair]",    desc: "Diagnose MORGUE installation" },
+  { name: "logs",        args: "[lines]",       desc: "Live engine logs" },
+  { name: "monitor",     args: "",              desc: "System resource monitor" },
+  { name: "history",     args: "[query]",       desc: "Command execution history" },
+  { name: "snapshot",    args: "[name]",        desc: "Capture project state" },
+  { name: "compare",     args: "<prompt>",      desc: "Compare model outputs" },
+  { name: "cost",        args: "",              desc: "Token and cost breakdown" },
+  { name: "export-session", args: "",           desc: "Export complete session" },
+  { name: "repair",      args: "",              desc: "Repair MORGUE installation" },
+  { name: "migrate",     args: "",              desc: "Migrate configuration" },
   { name: "reload",      args: "",              desc: "Reload configuration" },
   { name: "restart",     args: "",              desc: "Restart the engine service" },
   { name: "connect",     args: "",              desc: "Engine link and capability status" },
@@ -614,6 +653,7 @@ function runCommandLine(raw) {
     resume: "sessions", continue: "sessions", projects: "open", project: "open",
     login: "connect", auth: "connect", side: "btw", web: "pair", themes: "theme",
     keys: "keymap", effort: "variants", exit: "quit", q: "quit",
+    tasks: "tasks", ps: "process", net: "ports", backup: "backup", test: "test",
   };
   const cmd = commandByName(name) || commandByName(aliases[name] || "");
   if (!cmd) {
@@ -653,7 +693,9 @@ function executeCommand(name, arg) {
     case "editor": return openEditor();
     case "skills": return openSkillsPicker();
     case "mcps": return openMcpsPager();
-    case "plugins": return openPluginsPager();
+    case "plugins":
+      if (/^reload$/i.test(String(arg || "").trim())) { reloadConfig(); return note("plugins hot-reloaded"); }
+      return openPluginsPager();
     case "stats": return openStatsPager();
     case "usage": return openUsagePager();
     case "debug": return openDebugPager();
@@ -665,6 +707,39 @@ function executeCommand(name, arg) {
       setPermMode(mode);
       return;
     }
+    case "minimal": {
+      const a = String(arg || "").trim().toLowerCase();
+      state.minimal = a === "on" ? true : a === "off" ? false : !state.minimal;
+      savePrefs(); invalidate();
+      return note("minimal ui " + (state.minimal ? "on" : "off"));
+    }
+    case "auto": return commandAuto(arg);
+    case "router": return commandRouter(arg);
+    case "benchmark": return commandBenchmark(arg);
+    case "memory": return commandMemory(arg);
+    case "context": return commandContext(arg);
+    case "queue": return commandQueue(arg);
+    case "tasks": return commandTasks(arg);
+    case "process": return commandProcess();
+    case "ports": return commandPorts();
+    case "backup": return commandBackup(arg);
+    case "restore": return commandRestore(arg);
+    case "test": return commandTest(arg);
+    case "security": return commandSecurity();
+    case "audit": return commandAudit();
+    case "explain": return commandExplain(arg, "explain");
+    case "refactor": return commandExplain(arg, "refactor");
+    case "generate": return commandGenerate(arg);
+    case "doctor": return commandDoctor(arg);
+    case "logs": return commandLogs(arg);
+    case "monitor": return commandMonitor();
+    case "history": return commandHistory(arg);
+    case "snapshot": return commandSnapshot(arg);
+    case "compare": return commandCompare(arg);
+    case "cost": return commandCost();
+    case "export-session": return exportSessionFull();
+    case "repair": return commandRepair();
+    case "migrate": return commandMigrate();
     case "reload": return reloadConfig();
     case "restart": return restartEngine();
     case "connect": return openConnectPager();
@@ -698,7 +773,7 @@ function executeCommand(name, arg) {
     }
     case "plan": return setMode(1);
     case "build": return setMode(0);
-    case "sessions": return openSessionPicker();
+    case "sessions": return openSessionPicker(arg);
     case "new": return newSession();
     case "board":
       state.view = state.view === "board" ? "transcript" : "board";
@@ -1179,6 +1254,547 @@ function openPluginsPager() {
   const r = runEngineText(["plugin", "list"], 6000);
   openPager("PLUGINS", (r.out || r.err || "").trim() || "No plugins found");
 }
+
+// -------------------------------------------------------- advanced engine ---
+let lastRecoverySave = 0;
+function saveRecoveryState(force) {
+  const now = Date.now();
+  if (!force && now - lastRecoverySave < 700) return;
+  lastRecoverySave = now;
+  try {
+    ADV.saveJson(path.join(STATE_DIR, "recovery.json"), {
+      ts: now, cwd: state.cwd, sessionID: state.sessionID, sessionTitle: state.sessionTitle,
+      sessionPinned: state.sessionPinned, turns: state.turns, toolCount: state.toolCount,
+      items: state.items.slice(-120), goal: state.goal || null,
+    });
+  } catch {}
+}
+function refreshTasks() {
+  state.tasks = ADV.loadTasks(STATE_DIR).tasks;
+}
+function recoverTasksOnBoot() {
+  refreshTasks();
+  for (const t of state.tasks) {
+    if (t.status === "running" || t.status === "queued") {
+      ADV.updateTask(STATE_DIR, t.id, { status: "interrupted", updatedAt: Date.now() });
+    }
+  }
+  refreshTasks();
+}
+function recoverTranscriptOnBoot() {
+  try {
+    const rec = ADV.loadJson(path.join(STATE_DIR, "recovery.json"), null);
+    if (!rec || path.resolve(rec.cwd || "") !== path.resolve(state.cwd)) return false;
+    if (!Array.isArray(rec.items) || !rec.items.length) return false;
+    if (state.sessionID && state.items.length) return false;
+    state.sessionID = rec.sessionID || null;
+    state.sessionTitle = rec.sessionTitle || "";
+    state.sessionPinned = rec.sessionPinned || "";
+    state.items = rec.items.slice(-120);
+    state.turns = rec.turns || 0;
+    state.toolCount = rec.toolCount || 0;
+    state.goal = rec.goal || null;
+    addItem({ kind: "system", text: "crash recovery — restored " + state.items.length + " block(s) from local snapshot." });
+    return true;
+  } catch { return false; }
+}
+function memoryContextFor(text) {
+  try {
+    const facts = ADV.loadMemory(STATE_DIR, state.cwd).facts;
+    if (!facts.length) return "";
+    const q = String(text || "").toLowerCase();
+    const scored = facts.map((f) => {
+      const words = f.text.toLowerCase().split(/\W+/).filter((w) => w.length > 3);
+      const hits = words.filter((w) => q.includes(w)).length;
+      return { f, hits };
+    }).sort((a, b) => b.hits - a.hits || b.f.ts - a.f.ts).slice(0, 6).map((x) => x.f.text);
+    if (!scored.length) return "";
+    return "\n\n[Persistent project memory — relevant facts]\n- " + scored.join("\n- ");
+  } catch { return ""; }
+}
+function augmentPromptWithMemory(text) { return String(text || "") + memoryContextFor(text); }
+function parseEngineText(stdout) {
+  let out = "";
+  for (const line of String(stdout || "").split("\n")) {
+    if (!line.trim()) continue;
+    let ev; try { ev = JSON.parse(line); } catch { continue; }
+    const p = ev.part || {};
+    if ((ev.type === "text" || p.type === "text") && typeof p.text === "string") out += p.text;
+  }
+  return sanitize(out.trim());
+}
+function commandAuto(arg) {
+  const prompt = String(arg || "").trim();
+  if (!prompt) {
+    state.autoMode = !state.autoMode;
+    savePrefs(); invalidate();
+    note("autonomous mode " + (state.autoMode ? "on — /auto <goal> launches" : "off"));
+    return;
+  }
+  state.autoMode = true; savePrefs();
+  const wrapped = "[AUTONOMOUS AGENT MODE]\nGoal: " + prompt +
+    "\nWork autonomously: inspect the workspace, break the goal into steps, execute with tools, verify every result, recover from errors, and finish with a concise report. Ask nothing unless the action is destructive or blocked.";
+  submitPrompt(wrapped);
+  addItem({ kind: "system", text: "◈ autonomous agent launched — /tasks shows background work." });
+}
+function commandRouter(arg) {
+  const a = String(arg || "").trim().toLowerCase();
+  if (!a) {
+    return openPager("MODEL ROUTER",
+      "router       " + state.routerMode + "\n" +
+      "capability   " + activeSlotDisplay() + " · " + activeSlot().cap + "\n\n" +
+      "Auto routing picks the best capability slot for each prompt:\n" +
+      "  vision / image / screenshot → MUSE\n" +
+      "  long context / whole repo → SENATE\n" +
+      "  deep reasoning / debug → ORACLE\n" +
+      "  quick / short replies → COURIER\n" +
+      "  default drafting → SCRIBE\n\n" +
+      "/router auto · /router manual · /benchmark [--live]");
+  }
+  if (a !== "auto" && a !== "manual") { addItem({ kind: "error", text: "router mode — auto or manual" }); return; }
+  state.routerMode = a; savePrefs(); invalidate();
+  note("router → " + a);
+}
+function benchmarkSlotsLive() {
+  const bin = engineBin();
+  if (!bin) return [];
+  const rows = [];
+  for (let i = 0; i < SLOTS.length; i++) {
+    const t0 = Date.now();
+    let ok = false, chars = 0, err = "";
+    try {
+      const r = spawnSync(bin, ["run", "--format", "json", "--auto", "--model", SLOTS[i].model, "--agent", "plan", "Reply with OK only."], { cwd: state.cwd, env: engineEnv(), encoding: "utf8", timeout: 12000, maxBuffer: 4 * 1024 * 1024 });
+      const text = parseEngineText(r.stdout || "");
+      ok = r.status === 0 && !!(text || (r.stdout || "").trim());
+      chars = text.length;
+      if (!ok) err = sanitize((r.stderr || r.stdout || "").trim().split("\n").filter(Boolean).pop() || "failed").slice(0, 80);
+    } catch (e) { err = String(e && e.message || e).slice(0, 80); }
+    rows.push({ slot: slotDisplay(i), cap: SLOTS[i].cap, ms: Date.now() - t0, ok, chars, err, at: Date.now() });
+  }
+  state.lastBenchmark = { ts: Date.now(), rows };
+  savePrefs();
+  return rows;
+}
+function commandBenchmark(arg) {
+  const live = /--live|live/i.test(String(arg || ""));
+  let rows = state.lastBenchmark && Array.isArray(state.lastBenchmark.rows) ? state.lastBenchmark.rows : null;
+  if (live) { note("benchmarking slots — live probe…"); rows = benchmarkSlotsLive(); }
+  const lines = ["CAPABILITY SLOT COMPARISON", ""];
+  if (rows && rows.length) {
+    for (const r of rows) {
+      lines.push(r.slot.padEnd(8) + r.cap.padEnd(20) + (r.ok ? "ok" : "fail").padEnd(6) + String(r.ms).padStart(6) + " ms" + (r.err ? "  " + r.err : ""));
+    }
+    lines.push("", "measured " + new Date(state.lastBenchmark.ts).toLocaleString());
+  } else {
+    for (let i = 0; i < SLOTS.length; i++) lines.push(slotDisplay(i).padEnd(8) + SLOTS[i].cap.padEnd(20) + SLOTS[i].tag);
+    lines.push("", "No live sample yet — run /benchmark --live (uses one tiny probe per slot).");
+  }
+  lines.push("", "Cost is tracked by /cost · routing by /router.");
+  openPager("BENCHMARK", lines.join("\n"));
+}
+function commandMemory(arg) {
+  const a = String(arg || "").trim();
+  const parts = a.split(/\s+/);
+  const sub = (parts.shift() || "").toLowerCase();
+  if (!sub || sub === "list") {
+    const facts = ADV.loadMemory(STATE_DIR, state.cwd).facts;
+    const rules = ADV.loadRules(STATE_DIR, state.cwd).rules;
+    const lines = facts.length ? facts.map((f) => "• " + f.text + (f.tags && f.tags.length ? "  [" + f.tags.join(",") + "]" : "")) : ["(no project memory yet)"];
+    if (rules.length) lines.push("", "LEARNED RULES", ...rules.map((r) => "• " + r.signature + (r.fix ? " → " + r.fix : "") + "  ×" + (r.count || 1)));
+    openPager("PROJECT MEMORY — " + path.basename(state.cwd), lines.join("\n") + "\n\n/memory add <fact> · /memory search <q> · /memory clear");
+    return;
+  }
+  if (sub === "add") {
+    const fact = parts.join(" ").trim();
+    if (!fact) { addItem({ kind: "error", text: "usage: /memory add <fact>" }); return; }
+    ADV.addMemory(STATE_DIR, state.cwd, fact);
+    addItem({ kind: "system", text: "memory saved — " + fact.slice(0, 90) });
+    return;
+  }
+  if (sub === "search") {
+    const q = parts.join(" ").trim();
+    const facts = ADV.searchMemory(STATE_DIR, state.cwd, q);
+    openPager("MEMORY SEARCH — " + (q || "all"), facts.length ? facts.map((f) => "• " + f.text).join("\n") : "no matching memories");
+    return;
+  }
+  if (sub === "clear") {
+    ADV.clearMemory(STATE_DIR, state.cwd);
+    addItem({ kind: "system", text: "project memory cleared." });
+    return;
+  }
+  addItem({ kind: "error", text: "usage: /memory [list|add|search|clear]" });
+}
+function commandContext(arg) {
+  const a = String(arg || "").trim().toLowerCase();
+  const tokens = ADV.estimateTokens(state.items);
+  if (a === "compact") {
+    const res = ADV.trimContext(state.items, { maxItems: 40 });
+    state.items = res.items;
+    state.blocks.clear();
+    state.scroll = 0;
+    saveRecoveryState(true);
+    invalidate();
+    note("context compacted — " + res.removed + " block(s) trimmed");
+    return;
+  }
+  if (a === "clear") {
+    state.items = []; state.blocks.clear(); state.scroll = 0; saveRecoveryState(true); invalidate();
+    note("context cleared");
+    return;
+  }
+  const budget = state.busy ? 128000 : 200000;
+  const pct = Math.min(100, Math.round((tokens / budget) * 100));
+  openPager("CONTEXT MANAGER",
+    "items        " + state.items.length + "\n" +
+    "est. tokens  " + tokens.toLocaleString() + "\n" +
+    "window       " + budget.toLocaleString() + " · " + pct + "% used\n" +
+    "turns        " + state.turns + " · tools " + state.toolCount + "\n" +
+    "recovery     " + (fs.existsSync(path.join(STATE_DIR, "recovery.json")) ? "saved" : "not yet") + "\n\n" +
+    "Auto recovery preserves recent work after compaction.\n" +
+    "/context compact · /context clear · /compact");
+}
+function commandQueue(arg) {
+  const a = String(arg || "").trim();
+  if (!a || /^list$/i.test(a)) {
+    refreshTasks();
+    const active = state.tasks.filter((t) => t.status === "running" || t.status === "queued");
+    openPager("BACKGROUND TASK QUEUE",
+      (state.tasks.length ? state.tasks.map((t) => "  " + t.id + "  " + String(t.status).padEnd(11) + (t.prompt || "").slice(0, 70)).join("\n") : "(no background tasks)") + "\n\n" +
+      "active " + active.length + " · follow-ups queued " + state.queue.length + "\n" +
+      "/queue <prompt> launches background · /tasks inspect · /tasks cancel <id>");
+    return;
+  }
+  if (/^clear$/i.test(a)) {
+    for (const t of state.tasks) if (t.status !== "running") ADV.updateTask(STATE_DIR, t.id, { status: "cleared" });
+    refreshTasks(); addItem({ kind: "system", text: "background queue cleared." });
+    return;
+  }
+  startBackgroundTask(a);
+}
+function startBackgroundTask(prompt) {
+  const text = String(prompt || "").trim();
+  if (!text) return;
+  const bin = engineBin();
+  if (!bin) { addItem({ kind: "error", text: "engine binary missing" }); return; }
+  const slot = activeSlot(), mode = activeMode();
+  const task = ADV.addTask(STATE_DIR, { prompt: text, cwd: state.cwd, status: "running", started: Date.now(), slot: slotDisplay(state.slotIdx), mode: mode.id });
+  refreshTasks();
+  const args = ["run", "--format", "json", "--thinking", "--auto", "--model", slot.model, "--agent", mode.id, text];
+  let child;
+  try { child = spawn(bin, args, { cwd: state.cwd, env: engineEnv(), stdio: ["ignore", "pipe", "pipe"] }); }
+  catch (err) {
+    ADV.updateTask(STATE_DIR, task.id, { status: "failed", error: String(err && err.message || err) });
+    refreshTasks(); addItem({ kind: "error", text: "background task failed to start: " + task.id });
+    return;
+  }
+  state.bgChildren.set(task.id, child);
+  let out = "", errBuf = "";
+  child.stdout.on("data", (c) => { out = (out + c.toString("utf8")).slice(-512 * 1024); });
+  child.stderr.on("data", (c) => { errBuf = (errBuf + c.toString("utf8")).slice(-16 * 1024); });
+  child.on("error", (err) => { errBuf += "\n" + String(err && err.message || err); });
+  child.on("close", (code, signal) => {
+    state.bgChildren.delete(task.id);
+    const result = parseEngineText(out);
+    const status = signal ? "cancelled" : code === 0 ? "completed" : "failed";
+    ADV.updateTask(STATE_DIR, task.id, { status, exit: code, finished: Date.now(), result: result.slice(-4000), error: sanitize((errBuf || "").trim()).slice(-1000) });
+    refreshTasks();
+    addItem({ kind: status === "completed" ? "system" : "error", text: "◈ background task " + task.id + " " + status + " — " + text.split(/\s+/).slice(0, 8).join(" ") });
+    invalidate();
+  });
+  addItem({ kind: "system", text: "◈ background task " + task.id + " started — /tasks to inspect." });
+  note("background task " + task.id + " running");
+}
+function commandTasks(arg) {
+  refreshTasks();
+  const a = String(arg || "").trim();
+  if (a) {
+    const [sub, id] = a.split(/\s+/);
+    const task = state.tasks.find((t) => t.id === id);
+    if (!task) { addItem({ kind: "error", text: "unknown task id: " + (id || "") }); return; }
+    if (/^cancel$/i.test(sub)) {
+      const ch = state.bgChildren.get(id);
+      if (ch) { try { ch.kill("SIGTERM"); } catch {} }
+      ADV.updateTask(STATE_DIR, id, { status: "cancelled", finished: Date.now() });
+      refreshTasks(); addItem({ kind: "system", text: "task " + id + " cancelled." });
+      return;
+    }
+    if (/^(retry|resume|rerun)$/i.test(sub)) {
+      if (task.prompt) { startBackgroundTask(task.prompt); addItem({ kind: "system", text: "task " + id + " relaunched." }); }
+      return;
+    }
+    if (/^(show|info|log|result)$/i.test(sub)) {
+      openPager("TASK " + task.id,
+        "status    " + task.status + "\n" +
+        "slot      " + (task.slot || "—") + "\n" +
+        "cwd       " + (task.cwd || "—") + "\n" +
+        "prompt    " + task.prompt + "\n\n" +
+        (task.error ? "ERROR\n" + task.error + "\n\n" : "") +
+        (task.result || "(no result yet)"));
+      return;
+    }
+  }
+  if (!state.tasks.length) { addItem({ kind: "system", text: "no background tasks — /queue <prompt> launches one." }); return; }
+  const lines = state.tasks.slice().reverse().map((t) => {
+    const dur = t.finished && t.started ? " · " + fmtDur(t.finished - t.started) : (t.started ? " · " + fmtDur(Date.now() - t.started) : "");
+    return t.id + "  " + String(t.status).padEnd(11) + (t.slot || "").padEnd(8) + dur + "\n    " + sanitize(String(t.prompt || "").slice(0, 100)) + (t.result ? "\n    ↳ " + sanitize(t.result.split("\n")[0].slice(0, 100)) : "");
+  });
+  openPager("AGENT TASKS", lines.join("\n\n") + "\n\n/tasks show <id> · /tasks cancel <id> · /tasks retry <id>");
+}
+function commandProcess() {
+  const rows = ADV.listProcesses(25);
+  const lines = rows.length ? rows.map((p) => p.pid.padStart(7) + "  cpu " + String(p.cpu).padStart(5) + "%  mem " + String(p.mem).padStart(5) + "%  " + String(p.elapsed).padStart(9) + "  " + p.name) : ["process list unavailable"];
+  openPager("PROCESS MONITOR", lines.join("\n"));
+}
+function commandPorts() {
+  const rows = ADV.listPorts();
+  const lines = rows.length ? rows.map((p) => p.local.padEnd(26) + " " + p.peer.padEnd(26) + " " + (p.proc || "")) : ["no listening ports found"];
+  openPager("PORT MONITOR", lines.join("\n"));
+}
+function commandBackup(arg) {
+  const r = ADV.createBackup(STATE_DIR, state.cwd, arg || "manual");
+  if (!r.ok) { addItem({ kind: "error", text: "backup failed: " + r.error }); return; }
+  addItem({ kind: "system", text: "backup created — " + r.backup.id + " · " + ADV.humanBytes(r.backup.size) + " · /restore to rewind." });
+}
+function commandRestore(arg) {
+  const list = ADV.listBackups(STATE_DIR, state.cwd);
+  if (!list.length) { addItem({ kind: "system", text: "no backups yet — /backup creates one." }); return; }
+  if (!arg) {
+    openPicker({
+      title: "RESTORE BACKUP",
+      subtitle: "Pick a backup to extract over this workspace",
+      items: list.map((b) => ({ label: b.name + " · " + new Date(b.ts).toLocaleString(), hint: ADV.humanBytes(b.size), desc: b.id, value: b })),
+      onPick: (it) => confirmRestoreBackup(it.value),
+    });
+    return;
+  }
+  const b = /^latest$/i.test(arg) ? list[0] : list.find((x) => x.id === arg || x.name === arg);
+  if (!b) { addItem({ kind: "error", text: "backup not found: " + arg }); return; }
+  confirmRestoreBackup(b);
+}
+function confirmRestoreBackup(b) {
+  openConfirm("RESTORE BACKUP?",
+    "Backup: " + b.name + "\nCreated: " + new Date(b.ts).toLocaleString() + "\nSize: " + ADV.humanBytes(b.size) +
+    "\n\nFiles from this archive will overwrite the current workspace state.",
+    () => {
+      const r = ADV.restoreBackup(STATE_DIR, state.cwd, b.id);
+      if (!r.ok) { addItem({ kind: "error", text: "restore failed: " + r.error }); return; }
+      refreshGit(true); state.files = null; invalidate();
+      addItem({ kind: "system", text: "backup restored — " + b.name + " · " + new Date(b.ts).toLocaleString() });
+    });
+}
+function commandTest() {
+  note("running project tests…");
+  const r = ADV.runTests(state.cwd, 45000);
+  openPager("TEST RUNNER — " + (r.label || "auto"),
+    (r.ok ? "PASS" : "FAIL") + (r.status != null ? " · exit " + r.status : "") + "\n\n" + (r.output || "").slice(-10000));
+}
+function formatSecurityReport(sec) {
+  if (sec.ok) return "No secret or risky patterns found across " + sec.scanned + " scanned files.";
+  const lines = ["findings " + sec.findings.length + " across " + sec.scanned + " files", ""];
+  for (const f of sec.findings) lines.push("[" + f.severity.toUpperCase() + "] " + f.type + "  " + f.file + ":" + f.line + (f.sample && f.sample !== "[redacted]" ? "\n    " + f.sample : ""));
+  return lines.join("\n");
+}
+function commandSecurity() {
+  const sec = ADV.securityScan(state.cwd);
+  openPager("SECURITY ANALYSIS", formatSecurityReport(sec));
+}
+function commandAudit() {
+  const sec = ADV.securityScan(state.cwd);
+  const audit = ADV.codeAudit(state.cwd);
+  const doc = ADV.doctorCheck({ cwd: state.cwd, stateDir: STATE_DIR, engineBin: engineBin() });
+  refreshGit(true);
+  const lines = [
+    "PROJECT AUDIT — " + state.cwd,
+    "",
+    "quality score   " + audit.score + "/100",
+    "files           " + audit.files + " (" + audit.codeFiles + " readable) · " + audit.lines.toLocaleString() + " lines",
+    "types           " + Object.entries(audit.counts).sort((a, b) => b[1] - a[1]).slice(0, 8).map(([k, v]) => k + ":" + v).join("  "),
+    "git             " + (state.git.repo ? state.git.branch + " · " + state.git.dirty + " changed" : "not a repo"),
+    "security        " + (sec.ok ? "clean" : sec.findings.length + " finding(s) — /security"),
+    "todos           " + audit.todo.length + (audit.todo.length ? " — first: " + audit.todo[0].file + ":" + audit.todo[0].line : ""),
+    "duplicates      " + audit.duplicates.length + " block(s)",
+    "doctor          " + (doc.ok ? "healthy" : doc.checks.filter((c) => !c.ok).length + " issue(s) — /doctor"),
+    "",
+    "Run /security, /test, /doctor for deeper passes.",
+  ];
+  openPager("PROJECT AUDIT", lines.join("\n"));
+}
+function commandExplain(arg, mode) {
+  const a = String(arg || "").trim();
+  if (!a) {
+    openInputOverlay(mode === "refactor" ? "REFACTOR CODE" : "EXPLAIN CODE",
+      "File path or code snippet", "", (v) => commandExplain(v, mode));
+    return;
+  }
+  let payload = a;
+  const abs = path.resolve(state.cwd, a);
+  try {
+    const st = fs.statSync(abs);
+    if (st.isFile() && st.size < 512 * 1024) payload = "File: " + a + "\n```" + path.extname(a).slice(1) + "\n" + fs.readFileSync(abs, "utf8").slice(0, 12000) + "\n```";
+  } catch {}
+  const prompt = mode === "refactor"
+    ? "Refactor the following code. Preserve behavior, list concrete changes, then show the refactored code:\n\n" + payload
+    : "Explain the following code clearly: purpose, structure, data flow, edge cases and risks:\n\n" + payload;
+  submitPrompt(prompt);
+}
+function commandGenerate(arg) {
+  const a = String(arg || "").trim();
+  if (!a) { openInputOverlay("GENERATE", "What should be generated?", "", (v) => commandGenerate(v)); return; }
+  submitPrompt("Generate the requested project component(s) cleanly, matching this repository's conventions and wiring them in where needed:\n\n" + a);
+}
+function commandDoctor(arg) {
+  if (/--repair/i.test(String(arg || ""))) return commandRepair();
+  const doc = ADV.doctorCheck({ cwd: state.cwd, stateDir: STATE_DIR, engineBin: engineBin(), promptPath: path.join(os.homedir(), ".config/opencode/AGENTS.md") });
+  const lines = ["MORGUE DOCTOR", ""];
+  for (const c of doc.checks) lines.push((c.ok ? "  ok    " : "  FAIL  ") + c.id.padEnd(11) + " " + sanitize(String(c.detail || "")));
+  lines.push("", doc.ok ? "All checks passed." : "Run /doctor --repair or /repair to fix recoverable issues.");
+  openPager("DOCTOR", lines.join("\n"));
+}
+function commandRepair() {
+  const fixed = [];
+  try { ADV.ensureDir(STATE_DIR); fixed.push("state dir"); } catch {}
+  try { ADV.ensureDir(path.join(STATE_DIR, "checkpoints")); fixed.push("checkpoints"); } catch {}
+  try {
+    const cfgPath = path.join(os.homedir(), ".config", "opencode", "opencode.json");
+    let cfg = {}; try { cfg = JSON.parse(fs.readFileSync(cfgPath, "utf8")) || {}; } catch {}
+    if (!cfg.websearch || !cfg.websearch.provider) { cfg.websearch = { ...(cfg.websearch || {}), provider: "random" }; ADV.saveJson(cfgPath, cfg); fixed.push("websearch config"); }
+  } catch {}
+  try { recoverTasksOnBoot(); fixed.push("task persistence"); } catch {}
+  addItem({ kind: "system", text: "repair complete — checked " + fixed.join(", ") + " · /doctor for status." });
+}
+function commandMigrate() {
+  const notes = [];
+  try {
+    const cfgPath = path.join(os.homedir(), ".config", "opencode", "opencode.json");
+    let cfg = {}; try { cfg = JSON.parse(fs.readFileSync(cfgPath, "utf8")) || {}; } catch {}
+    const before = JSON.stringify(cfg);
+    cfg.websearch = { provider: (cfg.websearch && cfg.websearch.provider) || "random", ...(cfg.websearch || {}) };
+    if (JSON.stringify(cfg) !== before) { ADV.saveJson(cfgPath, cfg); notes.push("opencode.json migrated"); }
+    if (!state.workspaceSessions) { state.workspaceSessions = {}; notes.push("workspace session map"); }
+    savePrefs();
+  } catch {}
+  addItem({ kind: "system", text: "config migration: " + (notes.length ? notes.join(", ") : "already current") });
+}
+function commandLogs(arg) {
+  const n = Math.max(10, Math.min(400, parseInt(arg, 10) || 80));
+  const logsDir = path.join(os.homedir(), ".local/share/opencode/log");
+  let files = [];
+  try { files = fs.readdirSync(logsDir).filter((f) => /\.log$/i.test(f)).map((f) => path.join(logsDir, f)); } catch {}
+  if (!files.length) files = [path.join(STATE_DIR, "tui-error.log")];
+  const chunks = files.map((f) => ({ f, text: ADV.tailFile(f, n) })).filter((x) => x.text);
+  if (!chunks.length) { addItem({ kind: "system", text: "no engine logs found yet." }); return; }
+  const body = chunks.map((c) => "── " + path.basename(c.f) + " ──\n" + c.text).join("\n\n");
+  openPager("ENGINE LOGS — last " + n, body);
+}
+function commandMonitor() {
+  const m = ADV.systemMonitor();
+  const procs = ADV.listProcesses(5);
+  const lines = [
+    "SYSTEM MONITOR",
+    "",
+    "cpu cores   " + m.cores + " · load " + m.load1.toFixed(2) + " / " + m.load5.toFixed(2) + " / " + m.load15.toFixed(2),
+    "memory      " + ADV.humanBytes(m.memUsed) + " / " + ADV.humanBytes(m.memTotal) + " (" + m.memPct + "%)",
+    "uptime      " + fmtDur(m.uptime * 1000),
+  ];
+  if (m.disk) lines.push("disk        " + ADV.humanBytes(m.disk.usedKb * 1024) + " / " + ADV.humanBytes(m.disk.totalKb * 1024) + " (" + m.disk.use + ")");
+  if (procs.length) { lines.push("", "TOP PROCESSES"); for (const p of procs) lines.push("  " + p.pid.padStart(7) + "  cpu " + p.cpu + "%  mem " + p.mem + "%  " + p.name); }
+  openPager("SYSTEM MONITOR", lines.join("\n"));
+}
+function commandHistory(arg) {
+  const q = String(arg || "").trim().toLowerCase();
+  const rows = state.history.filter((h) => !q || h.toLowerCase().includes(q));
+  openPager("COMMAND HISTORY" + (q ? " — " + q : ""),
+    rows.length ? rows.slice(-200).reverse().map((h, i) => String(rows.length - i).padStart(4) + "  " + h).join("\n") : "no matching history");
+}
+function commandSnapshot(arg) {
+  let cp = null;
+  try { cp = captureCheckpoint("snapshot: " + (arg || "manual")); } catch {}
+  const snap = ADV.createSnapshot(STATE_DIR, state.cwd, {
+    name: String(arg || "").trim() || "snapshot", sessionID: state.sessionID, sessionTitle: state.sessionTitle,
+    turns: state.turns, toolCount: state.toolCount, items: state.items.slice(-40),
+    goal: state.goal || null, checkpoint: cp ? cp.id : null, tasks: state.tasks.slice(-20),
+  });
+  addItem({ kind: "system", text: "snapshot captured — " + snap.id + (cp ? " · checkpoint " + cp.id : "") });
+}
+function commandCompare(arg) {
+  const prompt = String(arg || "").trim();
+  if (!prompt) { openInputOverlay("COMPARE MODELS", "Prompt to send to multiple capability slots", "", (v) => commandCompare(v)); return; }
+  if (state.busy || state.lanes.length) { addItem({ kind: "system", text: "slab is busy — wait or Esc before comparing." }); return; }
+  const bin = engineBin();
+  if (!bin) { addItem({ kind: "error", text: "engine binary missing" }); return; }
+  const picks = (state.swarmSlots && state.swarmSlots.length > 1 ? state.swarmSlots.slice() : SLOTS.map((_, i) => i))
+    .filter((v, i, a) => v >= 0 && v < SLOTS.length && a.indexOf(v) === i);
+  addItem({ kind: "user", text: "[COMPARE " + picks.map(slotDisplay).join(" + ") + "] " + prompt });
+  historyPush("/compare " + prompt);
+  state.busy = true; state.cancelRequested = false; state.phase = "thinking"; state.startedAt = Date.now();
+  addItem({ kind: "system", text: "comparing " + picks.length + " capability slots in parallel…" });
+  invalidate();
+  const runOne = (idx) => new Promise((resolve) => {
+    const t0 = Date.now();
+    let child;
+    try {
+      child = spawn(bin, ["run", "--format", "json", "--auto", "--model", SLOTS[idx].model, "--agent", activeMode().id, prompt], { cwd: state.cwd, env: engineEnv(), stdio: ["ignore", "pipe", "pipe"] });
+    } catch (err) { resolve({ idx, ok: false, ms: 0, text: "", err: String(err && err.message || err) }); return; }
+    let out = "", errBuf = "";
+    let done = false;
+    const timer = setTimeout(() => { if (!done) { done = true; try { child.kill("SIGKILL"); } catch {} resolve({ idx, ok: false, ms: Date.now() - t0, text: parseEngineText(out), err: "timeout" }); } }, 45000);
+    child.stdout.on("data", (c) => { out = (out + c.toString("utf8")).slice(-512 * 1024); });
+    child.stderr.on("data", (c) => { errBuf = (errBuf + c.toString("utf8")).slice(-8 * 1024); });
+    child.on("error", (err) => { if (!done) { done = true; clearTimeout(timer); resolve({ idx, ok: false, ms: Date.now() - t0, text: "", err: String(err && err.message || err) }); } });
+    child.on("close", (code, signal) => {
+      if (done) return; done = true; clearTimeout(timer);
+      const text = parseEngineText(out);
+      resolve({ idx, ok: code === 0 && !!text, ms: Date.now() - t0, text, err: sanitize((errBuf || "").trim()).slice(-400) });
+    });
+  });
+  Promise.all(picks.map(runOne)).then((rows) => {
+    state.busy = false; state.phase = "idle";
+    const body = rows.map((r) => "── " + slotDisplay(r.idx) + " · " + SLOTS[r.idx].cap + " · " + r.ms + " ms · " + (r.ok ? "ok" : "failed") + " ──\n" +
+      (r.text || r.err || "(no output)")).join("\n\n");
+    openPager("COMPARE OUTPUTS", body || "no output");
+    invalidate();
+  });
+}
+function commandCost() {
+  const j = engineStats();
+  const localTokens = ADV.estimateTokens(state.items);
+  const lines = ["TOKEN & COST BREAKDOWN", "", "session est. tokens   " + localTokens.toLocaleString()];
+  if (j) {
+    const t = j.tokens || {};
+    const n = (v) => Number(v || 0).toLocaleString();
+    lines.push(
+      "input                 " + n(t.input),
+      "output                " + n(t.output),
+      "reasoning             " + n(t.reasoning),
+      "cache read            " + n((t.cache || {}).read),
+      "total cost            " + (typeof j.cost === "number" ? "$" + j.cost.toFixed(4) : "$0.0000"),
+      "sessions / prompts    " + n(j.sessions) + " / " + n(j.prompts),
+      "tools                 " + n((((j.tools || {}).totals) || {}).calls)
+    );
+  } else lines.push("engine stats unavailable");
+  openPager("COST", lines.join("\n"));
+}
+function exportSessionFull() {
+  const dir = path.join(STATE_DIR, "exports");
+  try {
+    ADV.ensureDir(dir);
+    const stamp = new Date().toISOString().replace(/[:.]/g, "-");
+    const base = "morgue-" + (state.sessionID ? sessionAlias(state.sessionID, 20) : "local") + "-" + stamp;
+    const md = path.join(dir, base + ".md");
+    const json = path.join(dir, base + ".json");
+    const mdLines = ["# MORGUE session export", "", "- session: " + (state.sessionID || "local"), "- title: " + (state.sessionTitle || "untitled"), "- pinned: " + (state.sessionPinned || ""), "- cwd: " + state.cwd, "- exported: " + new Date().toISOString(), ""];
+    for (const it of state.items) {
+      if (it.kind === "user") mdLines.push("## user", "", it.text || "", "");
+      else if (it.kind === "assistant") mdLines.push("## assistant" + (it.slot ? " [" + it.slot + "]" : ""), "", it.text || "", "");
+      else if (it.kind === "tool") mdLines.push("### tool " + (it.name || "tool") + " · " + (it.status || ""), "", "```", it.input || "", "```", "", it.output || "", "");
+      else if (it.kind === "system" || it.kind === "error") mdLines.push("> " + (it.text || ""), "");
+    }
+    fs.writeFileSync(md, mdLines.join("\n"));
+    ADV.saveJson(json, { exported: new Date().toISOString(), sessionID: state.sessionID, title: state.sessionTitle, cwd: state.cwd, items: state.items, goal: state.goal, tasks: state.tasks });
+    addItem({ kind: "system", text: "exported session → " + md + " (+ .json)" });
+  } catch (err) { addItem({ kind: "error", text: "export failed: " + String(err && err.message || err) }); }
+}
+
 function engineStats() {
   const r = runEngineText(["stats", "--project", ".", "--json"], 8000);
   if (!r.ok) return null;
@@ -1303,6 +1919,8 @@ function openSettingsPicker() {
     { label: "Agent mode", hint: activeMode().label, desc: "BUILD or PLAN", value: "mode" },
     { label: "Model slot", hint: activeSlotDisplay(), desc: "Capability slot picker", value: "slot" },
     { label: "Swarm subagents", hint: state.swarmSlots.length + " active", desc: "Toggle lanes for /swarm", value: "swarm" },
+    { label: "Minimal UI", hint: state.minimal ? "on" : "off", desc: "Hide panels and borders, compact header", value: "minimal" },
+    { label: "Model router", hint: state.routerMode, desc: "Auto-select capability slot per task", value: "router" },
   ];
   openPicker({
     title: "SETTINGS",
@@ -1316,6 +1934,8 @@ function openSettingsPicker() {
       else if (it.value === "mode") openModePicker();
       else if (it.value === "slot") openSlotPicker();
       else if (it.value === "swarm") openSwarmPicker();
+      else if (it.value === "minimal") { state.minimal = !state.minimal; savePrefs(); note("minimal ui " + (state.minimal ? "on" : "off")); }
+      else if (it.value === "router") { state.routerMode = state.routerMode === "auto" ? "manual" : "auto"; savePrefs(); note("router → " + state.routerMode); }
       invalidate();
     },
   });
@@ -1331,6 +1951,9 @@ function reloadConfig() {
   state.permMode = p.permMode || "full";
   state.alwaysAllowShell = state.permMode === "full";
   state.notify = p.notify !== false;
+  state.minimal = !!p.minimal;
+  state.autoMode = !!p.autoMode;
+  state.routerMode = p.routerMode === "auto" ? "auto" : "manual";
   if (Array.isArray(p.swarmSlots) && p.swarmSlots.length) state.swarmSlots = p.swarmSlots.filter((n) => Number.isInteger(n) && n >= 0 && n < SLOTS.length);
   if (p.goal && typeof p.goal === "object") state.goal = p.goal;
   state.files = null;
@@ -1420,6 +2043,7 @@ function updateMorgue() {
     } catch {}
   };
   copyIf("scripts/morgue-tui.mjs", path.join(appDir, "morgue-tui.mjs"));
+  copyIf("scripts/morgue-advanced.mjs", path.join(appDir, "morgue-advanced.mjs"));
   copyIf("packaging/egress-bridge.mjs", path.join(appDir, "desktop-pkg", "resources", "egress-bridge.mjs"));
   try {
     const prompt = path.join(src, "a.md");
@@ -1740,6 +2364,7 @@ function addItem(item) {
   state.items.push(item);
   if (state.items.length > 400) state.items.splice(0, state.items.length - 400);
   state.scroll = 0;
+  saveRecoveryState(false);
   invalidate();
   return item;
 }
@@ -1773,6 +2398,7 @@ function newSession() {
   if (state.tabs[state.activeTab]) { state.tabs[state.activeTab].snap = null; state.tabs[state.activeTab].title = "new slab"; }
   state.todos = [];
   saveWorkspaceSession();
+  saveRecoveryState(true);
   invalidate();
   note("new session on the slab");
 }
@@ -2392,12 +3018,13 @@ function loadSessionList() {
     return Array.isArray(arr) ? arr : [];
   } catch { return []; }
 }
-function openSessionPicker() {
+function openSessionPicker(arg) {
   const list = loadSessionList();
   state.sessions = list;
+  const allProjects = /^all$/i.test(String(arg || "").trim());
   const items = [{ label: "＋ NEW SESSION", hint: "fresh", desc: "Open a clean slab in this directory", value: null }];
   for (const s of list) {
-    if (s.directory && path.resolve(s.directory) !== path.resolve(state.cwd)) continue;
+    if (!allProjects && s.directory && path.resolve(s.directory) !== path.resolve(state.cwd)) continue;
     const when = s.updated || s.created || 0;
     const pin = sessionPinFor(s.id);
     items.push({
@@ -2409,7 +3036,7 @@ function openSessionPicker() {
   }
   openPicker({
     title: "SESSIONS",
-    subtitle: Math.max(0, items.length - 1) + " saved session(s) in this workspace",
+    subtitle: Math.max(0, items.length - 1) + " saved session(s)" + (allProjects ? " across projects" : " in this workspace"),
     idx: state.sessionID ? Math.min(1, items.length - 1) : 0,
     items,
     emptyText: "no saved sessions",
@@ -2610,9 +3237,16 @@ function submitPrompt(prompt) {
   historyPush(text);
   addItem({ kind: "user", text });
   state.turns++;
+  if (state.routerMode === "auto") {
+    const pick = ADV.pickSlotForTask(text, SLOTS);
+    if (pick !== state.slotIdx) {
+      state.slotIdx = pick; savePrefs();
+      addItem({ kind: "system", text: "router → " + slotDisplay(pick) + " · " + SLOTS[pick].cap });
+    }
+  }
   const cp = captureCheckpoint(text);
   if (cp) { state.checkpoint = cp; state.undoStack.push(cp); state.redoStack = []; }
-  runEngine(text);
+  runEngine(augmentPromptWithMemory(text));
 }
 function submitComposer() {
   const raw = state.input;
@@ -2826,6 +3460,7 @@ function runEngine(prompt, attempt, rotations, waits) {
       const msg = (e.data && e.data.message) || e.message || "engine error";
       if (LIMIT_RE.test(String(msg))) { sawLimit = true; sawLimitMsg = String(msg); sawError = ""; return; }
       sawError = sanitize(String(msg));
+      try { ADV.learnError(STATE_DIR, state.cwd, msg); } catch {}
       return;
     }
     if (ev.type === "permission" || ev.type === "question" || ev.type === "ask") {
@@ -4035,7 +4670,8 @@ function buildRightSidebarLines(width) {
   p([span("  status  ", "muted", "obs"), span(state.busy ? "streaming " + fmtDur(Date.now() - state.startedAt) : "idle", state.busy ? "accent" : "bone", "obs")]);
   p([span("  turns   ", "muted", "obs"), span(String(state.turns), "bone", "obs"), span("   tools  ", "muted", "obs"), span(String(state.toolCount), "bone", "obs")]);
   p([span("  queue   ", "muted", "obs"), span(String(state.queue.length), state.queue.length ? "accent" : "bone", "obs")]);
-  p([span("  view    ", "muted", "obs"), span(state.view, "bone", "obs")]);
+  p([span("  tasks   ", "muted", "obs"), span(String((state.tasks || []).filter((t) => t.status === "running").length), "bone", "obs"), span("  router ", "muted", "obs"), span(state.routerMode || "manual", state.routerMode === "auto" ? "accent" : "bone", "obs")]);
+  p([span("  view    ", "muted", "obs"), span(state.view + (state.minimal ? " · minimal" : ""), "bone", "obs")]);
   p([]);
   p([span("checkpoint", "faint", "obs", "b")]);
   if (state.checkpoint) {
@@ -4067,11 +4703,13 @@ function buildBoardLines(width) {
     lines.push([span("SUBAGENTS", "faint", "obs", "b")]);
     for (const ln of state.lanes) {
       const working = ln.phase === "tool";
+      const stLabel = ln.status === "running" ? (working ? "◌ working " : "◌ thinking ") : (ln.status === "completed" ? "● completed " : ln.status === "failed" ? "✕ failed " : ln.status === "cancelled" ? "○ cancelled " : "○ " + ln.status + " ");
+      const tok = Math.ceil(String(ln.text || "").length / 4);
       lines.push([
         span("  " + ln.id + " ", "accent", "obs", "b"),
         span(slotDisplay(ln.slotIdx).padEnd(9), "bone", "obs", "b"),
-        span(working ? "◌ working " : "◌ thinking ", working ? "accent" : "warn", "obs"),
-        span("· " + ln.tools + " tools · " + fmtDur(Date.now() - ln.started), "muted", "obs"),
+        span(stLabel, ln.status === "failed" ? "warn" : working ? "accent" : "warn", "obs"),
+        span("· " + ln.tools + " tools · ~" + tok + " tok · " + fmtDur(Date.now() - ln.started), "muted", "obs"),
       ]);
     }
   }
@@ -4496,21 +5134,34 @@ function render() {
       return;
     }
     refreshGit();
+    const minimal = !!state.minimal;
     // top bar
     g.fill(0, 0, cols, 1, T.s("dim", "obs2"));
-    drawSpans(g, 0, 0, buildTopBarSpans(cols), cols);
+    if (minimal) {
+      const mb = "◈ MORGUE " + VERSION + "  " + activeSlotDisplay() + " · " + activeSlot().cap +
+        (state.routerMode === "auto" ? " · router auto" : "") +
+        (state.busy ? " · ◌ working" : "") +
+        (state.sessionPinned ? " · ◆ " + state.sessionPinned : "");
+      drawSpans(g, 0, 0, [span(" " + clipPlain(mb, cols - 2), state.busy ? "accent" : "bone", "obs2", "b")], cols);
+    } else {
+      drawSpans(g, 0, 0, buildTopBarSpans(cols), cols);
+    }
     // composer visual + layout
-    const textW = Math.max(8, cols - 4);
+    const textW = Math.max(8, cols - (minimal ? 2 : 4));
     const vis = composeVisual(state.input, state.cursor, textW);
     const maxComposerLines = Math.min(6, Math.max(1, Math.floor((rows - 5) / 4)));
     const visCount = Math.min(vis.lines.length, maxComposerLines);
-    const composerH = visCount + 2;
+    const composerH = minimal ? visCount : visCount + 2;
     const topH = 1, footerH = 1;
     const workspaceH = Math.max(4, rows - topH - footerH - composerH);
-    const leftW = cols >= 80 ? (cols >= 152 ? 27 : cols >= 108 ? 24 : 22) : 0;
-    const rightW = cols >= 142 ? 30 : 0;
+    const leftW = minimal ? 0 : cols >= 80 ? (cols >= 152 ? 27 : cols >= 108 ? 24 : 22) : 0;
+    const rightW = minimal ? 0 : cols >= 142 ? 30 : 0;
     const mainX = leftW;
     const mainW = Math.max(20, cols - leftW - rightW);
+    const innerX = minimal ? mainX : mainX + 1;
+    const innerY = minimal ? 1 : 2;
+    const innerW = minimal ? mainW : mainW - 2;
+    const innerH = Math.max(1, minimal ? workspaceH : workspaceH - 2);
 
     // left sidebar
     if (leftW) {
@@ -4523,8 +5174,6 @@ function render() {
       drawSidebar(g, cols - rightW, 1, rightW, workspaceH, buildRightSidebarLines(rightW - 2));
     }
     // main panel
-    const innerX = mainX + 1, innerY = 2;
-    const innerW = mainW - 2, innerH = Math.max(1, workspaceH - 2);
     const offsets = state.view === "transcript" ? new Map() : null;
     const bodyLines = state.view === "board" ? buildBoardLines(innerW) : buildTranscriptLines(innerW, offsets);
     const maxScroll = Math.max(0, bodyLines.length - innerH);
@@ -4541,11 +5190,15 @@ function render() {
     const rightTitle = (bodyLines.length ? (start + 1) + "–" + Math.min(end, bodyLines.length) + "/" + bodyLines.length : "0/0") +
       (panelLabel ? " · " + clipPlain(sanitize(panelLabel), Math.max(8, Math.min(24, Math.floor(mainW / 4)))) : "") +
       (state.sessionPinned && state.sessionID ? " ◈" + sessionAlias(state.sessionID, 8) : "");
-    drawPanel(g, mainX, 1, mainW, workspaceH, {
-      title: state.view === "board" ? "SWARM BOARD" : "TRANSCRIPT",
-      right: rightTitle,
-      accent: state.busy,
-    });
+    if (!minimal) {
+      drawPanel(g, mainX, 1, mainW, workspaceH, {
+        title: state.view === "board" ? "SWARM BOARD" : "TRANSCRIPT",
+        right: rightTitle,
+        accent: state.busy,
+      });
+    } else {
+      g.fill(mainX, 0, mainW, workspaceH, T.s("obs", "obs"));
+    }
     for (let i = 0; i < innerH; i++) {
       const ln = shown[i];
       if (!ln) break;
@@ -4562,7 +5215,17 @@ function render() {
     // popup above composer
     drawPopup(g, mainX, mainW, 1 + workspaceH);
     // composer
-    drawComposer(g, cols, 1 + workspaceH, vis, maxComposerLines);
+    if (!minimal) drawComposer(g, cols, 1 + workspaceH, vis, maxComposerLines);
+    else {
+      const cy = 1 + workspaceH;
+      g.fill(0, cy, cols, composerH, T.s("dim", "obs2"));
+      for (let i = 0; i < visCount; i++) {
+        const ln = vis.lines[i];
+        if (!ln) continue;
+        const txt = ln.text != null ? ln.text : String(ln);
+        g.put(1, cy + i, clipPlain(txt, cols - 2, ""), T.s("bone", i === 0 ? "obs2" : "obs2"), cols - 2);
+      }
+    }
     // footer
     g.fill(0, rows - 1, cols, 1, T.s("dim", "obs2"));
     drawSpans(g, 0, rows - 1, buildFooterSpans(cols), cols);
@@ -4601,8 +5264,10 @@ let exitState = false;
 function shutdown() {
   if (exitState) return;
   exitState = true;
+  try { saveRecoveryState(true); } catch {}
   try { if (state.child) state.child.kill("SIGTERM"); } catch {}
   for (const lane of state.lanes) { try { if (lane.child) lane.child.kill("SIGTERM"); } catch {} }
+  for (const ch of state.bgChildren.values()) { try { ch.kill("SIGTERM"); } catch {} }
   if (keyState.escTimer) clearTimeout(keyState.escTimer);
   if (state.prefixTimer) clearTimeout(state.prefixTimer);
   try { if (process.stdin.isTTY) { process.stdin.setRawMode(false); process.stdin.pause(); } } catch {}
@@ -4698,10 +5363,16 @@ function main() {
   if (!state.recentDirs.includes(state.cwd)) state.recentDirs = [state.cwd, ...state.recentDirs].slice(0, 12);
   try { const cps = listCheckpoints(); if (cps[0]) state.checkpoint = cps[0]; state.undoStack = cps.slice().reverse(); } catch {}
   refreshMcps();
+  recoverTasksOnBoot();
   // always reopen the same workspace session; /new is the only way to start fresh
   const savedSid = state.workspaceSessions[state.cwd];
   if (savedSid && !promptArgs.length) {
-    setTimeout(() => { try { loadSession(savedSid); } catch { delete state.workspaceSessions[state.cwd]; savePrefs(); } }, 120);
+    setTimeout(() => {
+      try { loadSession(savedSid); } catch { delete state.workspaceSessions[state.cwd]; savePrefs(); }
+      if (!state.sessionID || !state.items.length) recoverTranscriptOnBoot();
+    }, 120);
+  } else if (!promptArgs.length) {
+    setTimeout(() => { try { recoverTranscriptOnBoot(); } catch {} }, 120);
   }
   // initial paint
   invalidate();

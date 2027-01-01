@@ -24,7 +24,8 @@
     "test:linux-themes": "node scripts/test-linux-themes.mjs",
     "test:freebuff-auth": "node scripts/test-freebuff-auth.mjs",
     "test:freebuff-guard": "node scripts/test-freebuff-guard.mjs",
-    "test:qoder-auth": "node scripts/test-qoder-auth.mjs"
+    "test:qoder-auth": "node scripts/test-qoder-auth.mjs",
+    "test:advanced": "node scripts/test-morgue-advanced.mjs"
   },
   "engines": {
     "node": ">=22"
