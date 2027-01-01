@@ -351,7 +351,7 @@ export function startRender(proj, opts = {}) {
   const out = o.out || path.join(DIR, "studio-explainer.mp4");
   const self = new URL(import.meta.url).pathname;
   const args = [self, "render", "--project=" + PROJECT_FILE, "--out=" + out];
-  const job = { status: "running", pid: null, startedAt: Date.now(), out, project: PROJECT_FILE };
+  const job = { status: "running", pid: null, startedAt: Date.now(), out, project: PROJECT_FILE, error: null };
   writeJob(job);
   try {
     const child = spawn(process.execPath, args, { detached: true, stdio: "ignore" });
@@ -572,13 +572,13 @@ async function runRenderJob(flags) {
   const projectPath = flags.project || PROJECT_FILE;
   const out = flags.out || path.join(DIR, "studio-explainer.mp4");
   const prev = readJob() || {};
-  const job = { ...prev, status: "running", pid: process.pid, startedAt: Date.now(), out, project: projectPath };
+  const job = { ...prev, status: "running", pid: process.pid, startedAt: Date.now(), out, project: projectPath, error: null };
   writeJob(job);
   try {
     const res = await explain({ projectPath, out, title: flags.title, tagline: flags.tagline, voice: flags.voice, ttsVoice: flags["tts-voice"] || flags.ttsVoice, voiceText: flags["voice-text"] || flags.voiceText });
     job.status = res.ok ? "done" : "failed";
     job.result = res;
-    if (!res.ok) job.error = res.error || "render failed";
+    job.error = res.ok ? null : (res.error || "render failed");
     job.endedAt = Date.now();
     writeJob(job);
     return res;
