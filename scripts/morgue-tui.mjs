@@ -14,6 +14,7 @@ import fs from "node:fs";
 import path from "node:path";
 import os from "node:os";
 import * as ADV from "./morgue-advanced.mjs";
+import * as PL from "./morgue-plugins.mjs";
 
 const ESC = "\x1b[";
 const RESET = ESC + "0m";
@@ -559,9 +560,9 @@ const COMMANDS = [
   { name: "open",        args: "",              desc: "Open session or project" },
   { name: "terminal",    args: "",              desc: "Open an interactive terminal" },
   { name: "editor",      args: "",              desc: "Edit the prompt in $EDITOR" },
-  { name: "skills",      args: "",              desc: "Browse skills" },
-  { name: "mcps",        args: "",              desc: "MCP servers" },
-  { name: "plugins",     args: "",              desc: "List plugins" },
+  { name: "skills",      args: "[sub]",         desc: "Skills manager — search/install/enable/info" },
+  { name: "mcps",        args: "[sub]",         desc: "MCP manager — add/remove/connect/tools/logs" },
+  { name: "plugins",     args: "[sub]",         desc: "Plugin marketplace + manager" },
   { name: "stats",       args: "",              desc: "Usage statistics" },
   { name: "usage",       args: "",              desc: "View local usage and goal" },
   { name: "debug",       args: "",              desc: "View debug info" },
@@ -618,6 +619,9 @@ const KEYMAP_LINES = [
   ["Ctrl+E", "quit immediately (same as typing exit)"],
   ["Ctrl+D", "exit when composer is empty"],
   ["Ctrl+P", "command palette"],
+  ["Ctrl+Shift+P", "plugin marketplace"],
+  ["Ctrl+Shift+M", "MCP manager"],
+  ["Ctrl+Shift+K", "skills manager"],
   ["Ctrl+O", "session picker"],
   ["Ctrl+X then key", "leader chords: l sessions · n new · d diff · t theme"],
   ["", "h thinking · b board · u checkpoints · k keymap"],
@@ -691,11 +695,9 @@ function executeCommand(name, arg) {
     case "open": return openProjectOrSession();
     case "terminal": return openTerminal();
     case "editor": return openEditor();
-    case "skills": return openSkillsPicker();
-    case "mcps": return openMcpsPager();
-    case "plugins":
-      if (/^reload$/i.test(String(arg || "").trim())) { reloadConfig(); return note("plugins hot-reloaded"); }
-      return openPluginsPager();
+    case "skills": return commandSkills(arg);
+    case "mcps": return commandMcps(arg);
+    case "plugins": return commandPlugins(arg);
     case "stats": return openStatsPager();
     case "usage": return openUsagePager();
     case "debug": return openDebugPager();
@@ -1253,6 +1255,817 @@ function openMcpsPager() {
 function openPluginsPager() {
   const r = runEngineText(["plugin", "list"], 6000);
   openPager("PLUGINS", (r.out || r.err || "").trim() || "No plugins found");
+}
+
+
+// ---------------------------------------------------- plugin ecosystem ---
+function plCfg() { return path.join(os.homedir(), ".config", "opencode", "opencode.json"); }
+function plOk(msg) { addItem({ kind: "system", text: sanitize(String(msg).slice(0, 400)) }); }
+function plErr(msg) { addItem({ kind: "error", text: sanitize(String(msg).slice(0, 400)) }); }
+function plStatusOf(entry) {
+  const rec = PL.getInstalled(STATE_DIR, entry.id);
+  if (!rec) return { text: "install", tone: "accent", rec: null };
+  if (rec.enabled === false) return { text: "disabled", tone: "muted", rec };
+  const up = PL.compareVersions(entry.version, rec.version) > 0;
+  if (up) return { text: "update " + rec.version + "→" + entry.version, tone: "warn", rec };
+  return { text: "installed", tone: "ok", rec };
+}
+function pluginActions(entry) {
+  const st = plStatusOf(entry);
+  const installed = !!st.rec;
+  const items = [
+    { label: "Details", hint: entry.kind, desc: "Full manifest, changelog, permissions", value: "info" },
+  ];
+  if (!installed) items.push({ label: "Install", hint: entry.version, desc: "Install " + entry.name + " into MORGUE", value: "install" });
+  else {
+    items.push({ label: "Uninstall", hint: st.rec.version, desc: "Remove and clean up resources", value: "uninstall" });
+    items.push({ label: st.rec.enabled ? "Disable" : "Enable", hint: st.rec.enabled ? "on" : "off", desc: "Toggle without removing", value: "toggle" });
+    items.push({ label: "Update", hint: PL.compareVersions(entry.version, st.rec.version) > 0 ? "available" : "up to date", desc: "Update to catalog version (rollback on failure)", value: "update" });
+    items.push({ label: "Permissions", hint: (st.rec.perms || []).join(","), desc: "Per-plugin permission decisions", value: "perms" });
+    items.push({ label: "Logs", hint: "", desc: "Plugin log tail", value: "logs" });
+    items.push({ label: "Dependencies", hint: (entry.deps || []).length + " dep", desc: "Dependency + compatibility report", value: "deps" });
+    items.push({ label: "Repair", hint: "", desc: "Integrity check + config recreate", value: "repair" });
+    items.push({ label: "Config", hint: "", desc: "Raw plugin config", value: "config" });
+  }
+  openPicker({
+    title: (entry.icon || "◆") + " " + entry.name.toUpperCase(),
+    subtitle: "v" + entry.version + " · " + entry.category + " · " + st.text,
+    items,
+    onPick: (it) => pluginAction(it.value, entry),
+  });
+}
+function pluginAction(value, entry) {
+  if (state.overlay) state.overlay = null;
+  if (value === "info") return showPluginDetails(entry);
+  if (value === "install") {
+    const v = PL.validateManifest(entry);
+    if (!v.ok) return plErr("manifest invalid: " + v.errors.join(", "));
+    const deps = PL.resolveDependencies(entry, PL.loadRegistry(STATE_DIR).plugins.map((p) => p.id));
+    if (!deps.ok) return plErr("dependencies unresolved: " + deps.missing.join(", "));
+    const permNote = (entry.perms || []).length ? "\n\nPermissions: " + entry.perms.join(", ") + (entry.requiresKey ? "\nCredentials: " + entry.requiresKey : "") : "";
+    return openConfirm("INSTALL " + entry.name + "?",
+      "v" + entry.version + " · " + entry.kind + "\nAuthor: " + entry.author + "\nCategory: " + entry.category + permNote +
+      "\n\nBackend action: " + (entry.kind === "mcp-local" ? "writes an MCP stdio server into opencode.json"
+        : entry.kind === "mcp-http" ? "writes a remote MCP endpoint into opencode.json"
+        : entry.kind === "engine" ? "engine plugin add against the package registry"
+        : entry.kind === "skill" ? "scaffolds a SKILL.md the engine discovers"
+        : "already built into MORGUE"),
+      () => {
+        const r = PL.installPlugin(STATE_DIR, entry.id, { configPath: plCfg(), allowMissingKeys: false });
+        if (!r.ok) {
+          if (r.needsKeys) return plErr("missing credentials: " + r.needsKeys.join(", ") + " — set them, then /plugins install " + entry.id + " --force");
+          if (/dependencies unresolved/.test(r.error || "")) return plErr(r.error);
+          return plErr("install failed: " + r.error);
+        }
+        refreshMcps();
+        plOk("installed " + entry.name + " v" + entry.version + " · backend " + r.record.backend);
+        invalidate();
+      });
+  }
+  if (value === "uninstall") {
+    return openConfirm("UNINSTALL " + entry.name + "?", "Removes the plugin and cleans up its resources.\nConfiguration is dropped unless you keep it on the next prompt.", () => {
+      const r = PL.uninstallPlugin(STATE_DIR, entry.id, { configPath: plCfg() });
+      if (!r.ok) return plErr("uninstall failed: " + (r.errors || []).join("; ") + r.error);
+      refreshMcps();
+      plOk("uninstalled " + entry.name);
+      invalidate();
+    });
+  }
+  if (value === "toggle") {
+    const rec = PL.getInstalled(STATE_DIR, entry.id);
+    const r = PL.setEnabled(STATE_DIR, entry.id, !(rec && rec.enabled), { configPath: plCfg() });
+    if (!r.ok) return plErr(r.error);
+    refreshMcps();
+    plOk(entry.name + " → " + (r.enabled ? "enabled" : "disabled"));
+    invalidate();
+    return;
+  }
+  if (value === "update") {
+    const r = PL.updatePlugin(STATE_DIR, entry.id, { configPath: plCfg() });
+    if (!r.ok) return plErr("update failed" + (r.rolledBack ? " (rolled back)" : "") + ": " + r.error);
+    refreshMcps();
+    plOk(r.upToDate ? entry.name + " already at v" + r.to : "updated " + entry.name + " " + r.from + " → " + r.to);
+    invalidate();
+    return;
+  }
+  if (value === "perms") return showPluginPerms(entry);
+  if (value === "logs") {
+    const logs = PL.readPluginLogs(STATE_DIR, entry.id, 80);
+    return openPager("LOGS — " + entry.name, logs.length ? logs.map((l) => new Date(l.ts).toLocaleTimeString() + " [" + l.level + "] " + l.msg).join("\n") : "no log entries yet");
+  }
+  if (value === "deps") {
+    const reg = PL.loadRegistry(STATE_DIR);
+    const res = PL.resolveDependencies(entry, reg.plugins.map((p) => p.id));
+    const dependents = reg.plugins.filter((p) => (getPluginDeps(p.id) || []).includes(entry.id));
+    const lines = [
+      "plugin        " + entry.name + " v" + entry.version,
+      "kind          " + entry.kind,
+      "compat        " + entry.compat,
+      "status        " + (res.ok ? "dependencies satisfied" : "missing: " + res.missing.join(", ") + (res.conflicts.length ? " · conflicts: " + res.conflicts.map((c) => c.id).join(", ") : "")),
+      "requires      " + (entry.requiresKey || "—"),
+      "permissions   " + (entry.perms || []).join(", "),
+      "dependents    " + (dependents.length ? dependents.map((d) => d.id).join(", ") : "none"),
+    ];
+    return openPager("DEPENDENCIES — " + entry.name, lines.join("\n"));
+  }
+  if (value === "repair") {
+    const r = PL.repairPlugin(STATE_DIR, entry.id, { configPath: plCfg() });
+    return plOk("repair " + entry.name + ": " + (r.problems.length ? r.problems.join(" · ") : "nothing to fix"));
+  }
+  if (value === "config") {
+    const rec = PL.getInstalled(STATE_DIR, entry.id);
+    return openPager("CONFIG — " + entry.name, JSON.stringify(rec || {}, null, 2));
+  }
+}
+function getPluginDeps(id) { const e = PL.getPlugin(id); return e ? e.deps || [] : []; }
+function showPluginDetails(entry) {
+  const st = plStatusOf(entry);
+  const lines = [
+    (entry.icon || "◆") + "  " + entry.name + "  v" + entry.version,
+    "",
+    "id          " + entry.id,
+    "author      " + entry.author,
+    "category    " + entry.category,
+    "kind        " + entry.kind + (entry.kind === "mcp-local" ? " (stdio)" : entry.kind === "mcp-http" ? " (http/sse)" : ""),
+    "status      " + st.text,
+    "compat      " + entry.compat,
+    "featured    " + (entry.featured ? "yes" : "no"),
+    "deps        " + ((entry.deps || []).length ? entry.deps.join(", ") : "none"),
+    "permissions " + ((entry.perms || []).length ? entry.perms.join(", ") : "none"),
+    "credentials " + (entry.requiresKey || "—"),
+    "",
+    entry.desc,
+  ];
+  if (entry.kind === "mcp-local") lines.push("", "command: " + (entry.spec || []).join(" "));
+  if (entry.kind === "mcp-http") lines.push("", "url: " + ((entry.spec || {}).url || ""));
+  if (entry.kind === "engine") lines.push("", "package: " + entry.spec);
+  if ((entry.changelog || []).length) lines.push("", "CHANGELOG", ...entry.changelog.map((c) => "  · " + c));
+  if (st.rec) lines.push("", "installed " + new Date(st.rec.installedAt).toLocaleString() + " · backend " + st.rec.backend + (st.rec.detail ? "\n" + st.rec.detail : ""));
+  lines.push("", "Enter opens actions · Esc back");
+  openPager("PLUGIN — " + entry.name, lines.join("\n"));
+}
+function showPluginPerms(entry) {
+  const rec = PL.getInstalled(STATE_DIR, entry.id);
+  const scopes = [...new Set([...(entry.perms || []), ...PL.PERM_SCOPES])];
+  openPicker({
+    title: "PERMISSIONS — " + entry.name,
+    subtitle: "set decision: allow / ask / deny",
+    items: scopes.map((perm) => {
+      const cur = (rec && rec.decisions && rec.decisions[perm]) || ((entry.perms || []).includes(perm) ? "allow" : "deny");
+      return { label: perm, hint: cur, desc: "current decision", value: perm, cur };
+    }),
+    onPick: (it) => {
+      const order = ["allow", "ask", "deny"];
+      const next = order[(order.indexOf(it.cur) + 1) % order.length];
+      const r = PL.setPermissionDecision(STATE_DIR, entry.id, it.value, next);
+      if (!r.ok) return plErr(r.error);
+      note(it.value + " → " + next);
+      showPluginPerms(entry);
+    },
+  });
+}
+function marketplaceItems() {
+  const reg = PL.loadRegistry(STATE_DIR);
+  const updates = PL.availableUpdates(STATE_DIR);
+  const items = [
+    { label: "◆ ALL PLUGINS", hint: String(PL.CATALOG.length), desc: "Browse the full catalog", value: { view: "all" } },
+    { label: "★ FEATURED", hint: String(PL.CATALOG.filter((p) => p.featured).length), desc: "Hand-picked starting points", value: { view: "featured" } },
+    { label: "▣ INSTALLED", hint: String(reg.plugins.length), desc: "Installed plugin management", value: { view: "installed" } },
+    { label: "↑ UPDATES", hint: String(updates.length), desc: updates.length ? updates.map((u) => u.id).join(", ") : "everything current", value: { view: "updates" } },
+    { label: "↻ REPOSITORIES", hint: String((PL.loadSettings(STATE_DIR).repositories || []).length), desc: "Refresh external plugin sources", value: { view: "repos" } },
+    { label: "⚙ SETTINGS", hint: PL.loadSettings(STATE_DIR).logLevel, desc: "Marketplace + plugin settings", value: { view: "settings" } },
+  ];
+  for (const c of PL.CATEGORIES) {
+    items.push({ label: c.icon + " " + c.label.toUpperCase(), hint: String(PL.searchPlugins("", { category: c.id }).length), desc: "category browse", value: { view: "cat", category: c.id } });
+  }
+  return items;
+}
+function openMarketplace() {
+  openPicker({
+    title: "MORGUE MARKETPLACE",
+    subtitle: "plugin ecosystem · real installs, real backends",
+    items: marketplaceItems(),
+    onPick: (it) => {
+      const v = it.value;
+      if (v.view === "repos") return openRepositories();
+      if (v.view === "settings") return openPluginSettings();
+      if (v.view === "cat") return openPluginList({ category: v.category });
+      return openPluginList(v);
+    },
+  });
+}
+function openPluginList(view) {
+  const reg = PL.loadRegistry(STATE_DIR);
+  const ids = new Set(reg.plugins.map((p) => p.id));
+  let list;
+  if (view.view === "installed") list = reg.plugins.map((r) => PL.getPlugin(r.id) || { id: r.id, name: r.name, version: r.version, category: r.category, kind: r.kind, desc: "installed (catalog entry missing)", perms: r.perms || [], icon: "◆", author: "—", compat: "—", deps: [], changelog: [] });
+  else if (view.view === "updates") list = PL.availableUpdates(STATE_DIR).map((u) => PL.getPlugin(u.id)).filter(Boolean);
+  else if (view.view === "featured") list = PL.CATALOG.filter((p) => p.featured);
+  else list = PL.CATALOG.filter((p) => !view.category || p.category === view.category);
+  openPicker({
+    title: (view.view === "installed" ? "INSTALLED" : view.view === "updates" ? "UPDATES" : view.category ? view.category.toUpperCase() : "ALL PLUGINS"),
+    subtitle: list.length + " plugin(s) · Enter for actions",
+    items: list.map((e) => {
+      const st = plStatusOf(e);
+      return { label: (e.icon || "◆") + " " + e.name, hint: st.text, desc: "v" + e.version + " · " + (e.desc || "").slice(0, 60), value: e, tone: st.tone };
+    }),
+    onPick: (it) => pluginActions(it.value),
+  });
+}
+function openRepositories() {
+  const settings = PL.loadSettings(STATE_DIR);
+  const cache = PL.loadRepoCache(STATE_DIR);
+  const items = (settings.repositories || []).map((r) => ({
+    label: (r.enabled === false ? "○ " : "● ") + r.name,
+    hint: r.kind,
+    desc: r.url.slice(0, 70),
+    value: r,
+  }));
+  items.push({ label: "↻ REFRESH ALL", hint: cache.ts ? new Date(cache.ts).toLocaleTimeString() : "never", desc: "Re-fetch every enabled repository index", value: "__refresh__" });
+  items.push({ label: "＋ ADD REPOSITORY", hint: "index|local", desc: "Add a custom plugin repository", value: "__add__" });
+  openPicker({
+    title: "PLUGIN REPOSITORIES",
+    subtitle: (cache.results || []).length ? (cache.results.map((r) => r.name + ":" + (r.ok ? "ok" : "fail")).join("  ")) : "no refresh yet",
+    items,
+    onPick: (it) => {
+      if (it.value === "__refresh__") return refreshReposInteractive();
+      if (it.value === "__add__") return addRepositoryFlow();
+      const r = it.value;
+      openPicker({
+        title: r.name.toUpperCase(),
+        subtitle: r.url,
+        items: [
+          { label: r.enabled === false ? "Enable" : "Disable", hint: "", desc: "Toggle this repository", value: "toggle" },
+          { label: "Remove", hint: "", desc: "Drop from repository list", value: "remove" },
+        ],
+        onPick: (a) => {
+          const repos = PL.loadSettings(STATE_DIR).repositories || [];
+          if (a.value === "toggle") {
+            for (const x of repos) if (x.name === r.name) x.enabled = x.enabled === false;
+            PL.saveSettings(STATE_DIR, { repositories: repos });
+            note(r.name + " toggled");
+            return openRepositories();
+          }
+          PL.saveSettings(STATE_DIR, { repositories: repos.filter((x) => x.name !== r.name) });
+          note(r.name + " removed");
+          openRepositories();
+        },
+      });
+    },
+  });
+}
+function refreshReposInteractive() {
+  note("refreshing repositories…");
+  PL.refreshRepositories(STATE_DIR, {}).then((res) => {
+    const ok = res.results.filter((r) => r.ok).length;
+    const fail = res.results.filter((r) => !r.ok);
+    if (fail.length) plErr("repo refresh: " + ok + " ok, " + fail.length + " failed — " + fail.map((f) => f.name + " (" + f.error + ")").join("; ").slice(0, 200));
+    else plOk("repo refresh: " + ok + " source(s) · " + res.plugins.length + " external plugin(s)");
+    invalidate();
+  });
+}
+function addRepositoryFlow() {
+  openInputOverlay("ADD REPOSITORY", "format: <name> <index-url | /path/to/local.json>", "", (v) => {
+    const parts = String(v || "").trim().split(/\s+/);
+    if (parts.length < 2) return plErr("usage: <name> <url-or-path>");
+    const settings = PL.loadSettings(STATE_DIR);
+    const repos = [...(settings.repositories || []), { name: parts[0], url: parts.slice(1).join(" "), kind: /^https?:/.test(parts[1]) ? "index" : "local", enabled: true }];
+    PL.saveSettings(STATE_DIR, { repositories: repos });
+    plOk("repository added: " + parts[0]);
+    openRepositories();
+  });
+}
+function openPluginSettings() {
+  const s = PL.loadSettings(STATE_DIR);
+  openPicker({
+    title: "PLUGIN SETTINGS",
+    subtitle: "persisted across restarts",
+    items: [
+      { label: "Marketplace URL", hint: s.marketplaceUrl.slice(0, 40), desc: "Default marketplace index", value: "marketplaceUrl" },
+      { label: "Default repository", hint: s.defaultRepo, desc: "Repository used for installs", value: "defaultRepo" },
+      { label: "Auto update", hint: s.autoUpdate ? "on" : "off", desc: "Update plugins on startup", value: "autoUpdate" },
+      { label: "Execution timeout", hint: s.execTimeoutMs + "ms", desc: "Plugin action timeout", value: "execTimeoutMs" },
+      { label: "Log level", hint: s.logLevel, desc: "debug | info | warn | error | none", value: "logLevel" },
+      { label: "Network access", hint: s.networkAccess, desc: "allow | deny", value: "networkAccess" },
+      { label: "MCP probe timeout", hint: s.mcp.probeTimeoutMs + "ms", desc: "Handshake timeout for /mcps tools", value: "probeTimeoutMs" },
+      { label: "Permission default (fs:write)", hint: s.permissionDefaults["fs:write"], desc: "allow | ask | deny", value: "permFsWrite" },
+      { label: "Export config", hint: "", desc: "Dump plugin + MCP configuration", value: "export" },
+      { label: "Storage dir", hint: s.storageDir, desc: "Where plugin state lives", value: "storage" },
+    ],
+    onPick: (it) => {
+      if (it.value === "export") {
+        const exp = PL.exportConfig(STATE_DIR);
+        const file = path.join(STATE_DIR, "plugins", "export-" + Date.now() + ".json");
+        try { ADV.saveJson(file, exp); plOk("exported → " + file); } catch (e) { plErr("export failed: " + e.message); }
+        return;
+      }
+      if (it.value === "autoUpdate" || it.value === "networkAccess") {
+        const cur = PL.loadSettings(STATE_DIR)[it.value];
+        const next = it.value === "autoUpdate" ? !cur : (cur === "allow" ? "deny" : "allow");
+        PL.saveSettings(STATE_DIR, { [it.value]: next });
+        note(it.value + " → " + next);
+        return openPluginSettings();
+      }
+      const numeric = ["execTimeoutMs", "probeTimeoutMs"].includes(it.value);
+      openInputOverlay("SETTING — " + it.value, numeric ? "milliseconds" : "value", String(it.value === "probeTimeoutMs" ? PL.loadSettings(STATE_DIR).mcp.probeTimeoutMs : PL.loadSettings(STATE_DIR)[it.value] ?? ""), (v) => {
+        if (it.value === "probeTimeoutMs") PL.saveSettings(STATE_DIR, { mcp: { ...PL.loadSettings(STATE_DIR).mcp, probeTimeoutMs: Math.max(1000, parseInt(v, 10) || 6000) } });
+        else if (it.value === "permFsWrite") PL.saveSettings(STATE_DIR, { permissionDefaults: { ...PL.loadSettings(STATE_DIR).permissionDefaults, "fs:write": ["allow", "ask", "deny"].includes(v) ? v : "ask" } });
+        else if (numeric) PL.saveSettings(STATE_DIR, { [it.value]: Math.max(500, parseInt(v, 10) || 30000) });
+        else if (it.value === "logLevel") PL.saveSettings(STATE_DIR, { logLevel: ["debug", "info", "warn", "error", "none"].includes(v) ? v : "info" });
+        else PL.saveSettings(STATE_DIR, { [it.value]: v });
+        note(it.value + " saved");
+        openPluginSettings();
+      });
+    },
+  });
+}
+function commandPlugins(arg) {
+  const a = String(arg || "").trim();
+  const [subRaw, ...rest] = a.split(/\s+/);
+  const sub = (subRaw || "marketplace").toLowerCase();
+  const name = rest.join(" ").trim();
+  const find = (n) => PL.getPlugin(n) || PL.loadRegistry(STATE_DIR).plugins.map((r) => PL.getPlugin(r.id)).find((e) => e && (e.id === n || e.name.toLowerCase() === n.toLowerCase()));
+  switch (sub) {
+    case "marketplace": case "market": case "open": return openMarketplace();
+    case "engine": case "raw": return openPluginsPager();
+    case "list": case "ls": return openPluginList({ view: "installed" });
+    case "search": {
+      if (!name) return openPluginList({ view: "all" });
+      const hits = PL.searchPlugins(name);
+      if (!hits.length) return plErr("no plugins match: " + name);
+      return openPicker({
+        title: "SEARCH — " + name,
+        subtitle: hits.length + " match(es)",
+        items: hits.map((e) => ({ label: (e.icon || "◆") + " " + e.name, hint: plStatusOf(e).text, desc: e.desc.slice(0, 60), value: e })),
+        onPick: (it) => pluginActions(it.value),
+      });
+    }
+    case "info": case "show": {
+      const e = find(name);
+      if (!e) return plErr("unknown plugin: " + (name || "?"));
+      return showPluginDetails(e);
+    }
+    case "install": {
+      const e = find(name);
+      if (!e) return plErr("unknown plugin: " + (name || "?"));
+      if (/--force$|--allow-keys$/.test(name)) return void pluginAction("install", e);
+      return pluginAction("install", e);
+    }
+    case "uninstall": case "remove": case "rm": {
+      const e = find(name);
+      if (!e) return plErr("unknown plugin: " + (name || "?"));
+      return pluginAction("uninstall", e);
+    }
+    case "enable": case "disable": {
+      const e = find(name);
+      if (!e) return plErr("unknown plugin: " + (name || "?"));
+      const rec = PL.getInstalled(STATE_DIR, e.id);
+      if (!rec) return plErr("not installed: " + e.id);
+      const r = PL.setEnabled(STATE_DIR, e.id, sub === "enable", { configPath: plCfg() });
+      if (!r.ok) return plErr(r.error);
+      refreshMcps();
+      return plOk(e.name + " " + sub + "d");
+    }
+    case "update": {
+      if (/all/i.test(name)) return commandPlugins("update-all");
+      const e = find(name);
+      if (!e) return plErr("unknown plugin: " + (name || "?"));
+      const r = PL.updatePlugin(STATE_DIR, e.id, { configPath: plCfg() });
+      if (!r.ok) return plErr("update failed" + (r.rolledBack ? " (rolled back)" : "") + ": " + r.error);
+      refreshMcps();
+      return plOk(r.upToDate ? e.name + " already current (v" + r.to + ")" : "updated " + e.name + " " + r.from + " → " + r.to);
+    }
+    case "update-all": case "upgrade": {
+      const res = PL.updateAll(STATE_DIR, { configPath: plCfg() });
+      const done = res.results.filter((r) => r.ok && !r.upToDate).length;
+      const failed = res.results.filter((r) => !r.ok);
+      refreshMcps();
+      return failed.length ? plErr("update-all: " + done + " updated, " + failed.length + " failed — " + failed.map((f) => f.id).join(", ")) : plOk("update-all: " + done + " updated, rest current");
+    }
+    case "reload": {
+      const r = PL.reloadPlugins(STATE_DIR);
+      reloadConfig();
+      return plOk("reloaded " + r.reloaded + " plugin config(s) + hot reloaded config");
+    }
+    case "doctor": {
+      const h = PL.healthCheck(STATE_DIR, { configPath: plCfg() });
+      const updates = PL.availableUpdates(STATE_DIR);
+      const lines = ["PLUGIN DOCTOR", ""];
+      for (const row of h.rows) lines.push((row.status === "ok" ? "  ok    " : row.status === "disabled" ? "  off   " : "  FAIL  ") + row.id.padEnd(24) + row.status + (row.detail ? " · " + row.detail : ""));
+      lines.push("", "total " + h.rows.length + " · healthy " + h.rows.filter((r) => r.status === "ok").length + " · updates " + updates.length);
+      const recov = PL.recoverInterrupted(STATE_DIR);
+      if (recov.length) lines.push("recovery: " + recov.map((r) => r.id + "→" + r.action).join(", "));
+      lines.push(h.ok ? "\nAll checks passed." : "\nRun /plugins repair <name> for broken entries.");
+      return openPager("PLUGINS — DOCTOR", lines.join("\n"));
+    }
+    case "permissions": {
+      const reg = PL.loadRegistry(STATE_DIR);
+      if (!reg.plugins.length) return plErr("no plugins installed");
+      return openPicker({
+        title: "PLUGIN PERMISSIONS",
+        subtitle: "pick a plugin to edit decisions",
+        items: reg.plugins.map((r) => ({ label: r.name, hint: (r.perms || []).join(","), desc: Object.entries(r.decisions || {}).map(([k, v]) => k + "=" + v).join(" ") || "defaults", value: r.id })),
+        onPick: (it) => {
+          const e = PL.getPlugin(it.value);
+          if (e) showPluginPerms(e);
+        },
+      });
+    }
+    case "logs": {
+      if (!name) return plErr("usage: /plugins logs <name>");
+      const logs = PL.readPluginLogs(STATE_DIR, name, 80);
+      return openPager("LOGS — " + name, logs.length ? logs.map((l) => new Date(l.ts).toLocaleTimeString() + " [" + l.level + "] " + l.msg).join("\n") : "no log entries");
+    }
+    case "config": {
+      if (!name) return plErr("usage: /plugins config <name>");
+      const rec = PL.getInstalled(STATE_DIR, name);
+      if (!rec) return plErr("not installed: " + name);
+      return openPager("CONFIG — " + name, JSON.stringify(rec.config || {}, null, 2));
+    }
+    case "create": {
+      if (!name) return plErr("usage: /plugins create <name>");
+      return openInputOverlay("CREATE PLUGIN — " + name, "manifest JSON: {\"kind\":\"skill\",\"desc\":\"...\",\"perms\":[\"fs:read\"]}", '{"kind":"skill","desc":"","perms":["fs:read"]}', (v) => {
+        let manifest;
+        try { manifest = JSON.parse(v); } catch (e) { return plErr("invalid JSON: " + e.message); }
+        const entry = { id: name.toLowerCase().replace(/[^a-z0-9]+/g, "-"), name, version: manifest.version || "1.0.0", category: manifest.category || "developer", kind: manifest.kind || "skill", desc: manifest.desc || "", author: manifest.author || "local", perms: manifest.perms || ["fs:read"], deps: manifest.deps || [], compat: "node>=22", changelog: ["created locally"], spec: manifest.spec || null, icon: "✚" };
+        const v2 = PL.validateManifest(entry);
+        if (!v2.ok) return plErr("manifest invalid: " + v2.errors.join(", "));
+        PL.CATALOG.push(entry);
+        const r = PL.installPlugin(STATE_DIR, entry.id, { configPath: plCfg(), skillRoot: manifest.skillRoot });
+        if (!r.ok) return plErr("install failed: " + r.error);
+        plOk("created + installed " + name + " (session catalog)");
+      });
+    }
+    case "repositories": case "repos": return openRepositories();
+    case "dependencies": case "deps": {
+      const e = find(name);
+      if (!e) return plErr("unknown plugin: " + (name || "?"));
+      return pluginAction("deps", e);
+    }
+    case "repair": {
+      const e = find(name);
+      if (!e) return plErr("unknown plugin: " + (name || "?"));
+      return pluginAction("repair", e);
+    }
+    default:
+      return openMarketplace();
+  }
+}
+
+// ---------------------------------------------------------- MCP manager ---
+function mcpList() { return PL.listMcpServers(plCfg()); }
+function openMcpManager() {
+  const servers = mcpList();
+  const items = servers.map((srv) => ({
+    label: (srv.enabled ? "● " : "○ ") + srv.name,
+    hint: srv.type === "remote" ? "http" : "stdio",
+    desc: (srv.url || srv.command.join(" ")).slice(0, 60),
+    value: srv,
+  }));
+  items.push({ label: "＋ ADD SERVER", hint: "stdio|http", desc: "name npx -y pkg   ·   name --url https://…", value: "__add__" });
+  openPicker({
+    title: "MCP MANAGER",
+    subtitle: servers.length + " server(s) · " + servers.filter((s) => s.enabled).length + " enabled",
+    items,
+    onPick: (it) => {
+      if (it.value === "__add__") return mcpAddFlow();
+      openMcpMenu(it.value);
+    },
+  });
+}
+function mcpAddFlow() {
+  openInputOverlay("ADD MCP SERVER", "stdio: <name> <command...>   ·   http: <name> --url <url> [--header k=v] [--env K=V]", "", (v) => {
+    const raw = String(v || "").trim();
+    if (!raw) return plErr("usage: <name> <command...> or <name> --url <url>");
+    const parts = raw.split(/\s+/);
+    const name = parts.shift();
+    if (parts[0] === "--url") {
+      const url = parts[1];
+      const headers = {};
+      for (let i = 2; i < parts.length; i++) if (parts[i] === "--header" && parts[i + 1]) { const [k, ...val] = parts[++i].split("="); headers[k] = val.join("="); }
+      const r = PL.addMcpServer(plCfg(), { name, type: "remote", url, headers, enabled: true });
+      if (!r.ok) return plErr(r.error);
+      refreshMcps();
+      plOk("mcp server added: " + name + " (http)");
+      return openMcpManager();
+    }
+    const env = {};
+    const cmd = [];
+    for (let i = 0; i < parts.length; i++) {
+      if (parts[i] === "--env" && parts[i + 1]) { const [k, ...val] = parts[++i].split("="); env[k] = val.join("="); }
+      else cmd.push(parts[i]);
+    }
+    if (!cmd.length) return plErr("no command given");
+    const r = PL.addMcpServer(plCfg(), { name, type: "local", command: cmd, env, enabled: true });
+    if (!r.ok) return plErr(r.error);
+    refreshMcps();
+    plOk("mcp server added: " + name + " (stdio: " + cmd.join(" ") + ")");
+    openMcpManager();
+  });
+}
+function openMcpMenu(srv) {
+  const cfg = plCfg();
+  openPicker({
+    title: "MCP — " + srv.name,
+    subtitle: (srv.enabled ? "enabled" : "disabled") + " · " + srv.type,
+    items: [
+      { label: srv.enabled ? "Disconnect / disable" : "Connect / enable", hint: "", desc: "Toggles the server in opencode.json", value: "toggle" },
+      { label: "Restart", hint: "", desc: "Disable → enable (fresh spawn next turn)", value: "restart" },
+      { label: "List tools", hint: "", desc: "Live MCP handshake: tools/list", value: "tools" },
+      { label: "List resources", hint: "", desc: "Live MCP handshake: resources/list", value: "resources" },
+      { label: "List prompts", hint: "", desc: "Live MCP handshake: prompts/list", value: "prompts" },
+      { label: "Configure env", hint: Object.keys(srv.env || {}).length + " var(s)", desc: "Set server environment variables", value: "env" },
+      { label: "Configure auth headers", hint: Object.keys(srv.headers || {}).length + " header(s)", desc: "Authorization / API key headers", value: "headers" },
+      { label: "OAuth login", hint: "", desc: "engine mcp auth for remote servers", value: "auth" },
+      { label: "Logs", hint: "", desc: "Plugin event log for this server", value: "logs" },
+      { label: "Remove", hint: "", desc: "Delete from configuration", value: "remove" },
+    ],
+    onPick: (it) => mcpAction(it.value, srv, cfg),
+  });
+}
+function mcpAction(value, srv, cfg) {
+  if (state.overlay) state.overlay = null;
+  if (value === "toggle" || value === "restart") {
+    const target = value === "restart" ? false : !srv.enabled;
+    const r = PL.setMcpEnabled(cfg, srv.name, target);
+    if (!r.ok) return plErr(r.error);
+    if (value === "restart") setTimeout(() => PL.setMcpEnabled(cfg, srv.name, true), 150);
+    refreshMcps();
+    plOk(srv.name + " → " + (value === "restart" ? "restarting (enabled again)" : target ? "connected" : "disconnected"));
+    invalidate();
+    return;
+  }
+  if (value === "remove") {
+    return openConfirm("REMOVE MCP SERVER?", srv.name + "\n\n" + (srv.url || srv.command.join(" ")), () => {
+      const r = PL.removeMcpServer(cfg, srv.name);
+      if (!r.ok) return plErr(r.error);
+      refreshMcps();
+      plOk("mcp server removed: " + srv.name);
+      invalidate();
+    });
+  }
+  if (value === "env" || value === "headers") {
+    return openInputOverlay((value === "env" ? "ENV" : "HEADERS") + " — " + srv.name,
+      "comma separated K=V", Object.entries(value === "env" ? srv.env || {} : srv.headers || {}).map(([k, v2]) => k + "=" + v2).join(", "),
+      (v) => {
+        const patch = {};
+        for (const pair of String(v || "").split(",")) {
+          const idx = pair.indexOf("=");
+          if (idx > 0) patch[pair.slice(0, idx).trim()] = pair.slice(idx + 1).trim();
+        }
+        const r = value === "env" ? PL.setMcpEnv(cfg, srv.name, patch) : PL.setMcpHeaders(cfg, srv.name, patch);
+        if (!r.ok) return plErr(r.error);
+        refreshMcps();
+        plOk(srv.name + " " + value + " updated");
+        openMcpManager();
+      });
+  }
+  if (value === "auth") {
+    const r = runEngineText(["mcp", "auth", srv.name], 15000);
+    return openPager("MCP AUTH — " + srv.name, (r.out || r.err || "").trim() || "no auth flow available for this server");
+  }
+  if (value === "logs") {
+    const logs = PL.readPluginLogs(STATE_DIR, srv.name, 80);
+    const events = PL.readEvents(STATE_DIR, 60).filter((e) => e.id === srv.name);
+    const body = [
+      ...logs.map((l) => new Date(l.ts).toLocaleTimeString() + " [" + l.level + "] " + l.msg),
+      ...events.map((e) => new Date(e.ts).toLocaleTimeString() + " event " + e.type),
+    ].join("\n");
+    return openPager("MCP LOGS — " + srv.name, body || "no log entries yet — /mcps tools will log a probe");
+  }
+  if (value === "tools" || value === "resources" || value === "prompts") {
+    note("probing " + srv.name + " (" + value + ")…");
+    const probeSrv = { type: srv.type === "remote" ? "remote" : "local", url: srv.url, command: srv.command, env: srv.env, headers: srv.headers };
+    PL.probeMcp(probeSrv, value === "resources" ? "resources" : value === "prompts" ? "prompts" : "tools", { timeout: PL.loadSettings(STATE_DIR).mcp.probeTimeoutMs })
+      .then((res) => {
+        if (!res.ok) {
+          PL.appendPluginLog(STATE_DIR, srv.name, "error", value + " probe failed: " + res.error);
+          plErr(srv.name + " " + value + " probe failed: " + res.error);
+        } else {
+          PL.appendPluginLog(STATE_DIR, srv.name, "info", value + " probe ok: " + res.items.length + " item(s)");
+          openPager("MCP " + value.toUpperCase() + " — " + srv.name,
+            res.items.length ? res.items.map((t, i) => String(i + 1).padStart(3) + "  " + t.name + (t.description ? "\n      " + t.description : "")).join("\n") : "server reported no " + value);
+        }
+        invalidate();
+      });
+    return;
+  }
+}
+function commandMcps(arg) {
+  const a = String(arg || "").trim();
+  const [subRaw, ...rest] = a.split(/\s+/);
+  const sub = (subRaw || "list").toLowerCase();
+  const name = rest.join(" ").trim();
+  const cfg = plCfg();
+  const find = (n) => mcpList().find((s) => s.name === n);
+  switch (sub) {
+    case "raw": return openMcpsPager();
+    case "list": case "ls": {
+      const r = runEngineText(["mcp", "list"], 6000);
+      refreshMcps();
+      const ours = mcpList();
+      const body = [
+        (r.out || r.err || "").trim(),
+        "",
+        "CONFIGURED (" + ours.length + ")",
+        ...ours.map((s) => "  " + (s.enabled ? "●" : "○") + " " + s.name.padEnd(22) + (s.type === "remote" ? s.url : s.command.join(" "))),
+      ].join("\n");
+      return openPager("MCP SERVERS", body.trim());
+    }
+    case "add": return a ? mcpAddFromArg(name) : mcpAddFlow();
+    case "remove": case "rm": case "delete": {
+      const srv = find(name);
+      if (!srv) return plErr("server not found: " + (name || "?"));
+      return mcpAction("remove", srv, cfg);
+    }
+    case "enable": case "connect": case "disable": case "disconnect": {
+      const srv = find(name);
+      if (!srv) return plErr("server not found: " + (name || "?"));
+      const target = sub === "enable" || sub === "connect";
+      const r = PL.setMcpEnabled(cfg, srv.name, target);
+      if (!r.ok) return plErr(r.error);
+      refreshMcps();
+      return plOk(srv.name + " → " + (target ? "connected" : "disconnected"));
+    }
+    case "restart": {
+      const srv = find(name);
+      if (!srv) return plErr("server not found: " + (name || "?"));
+      PL.setMcpEnabled(cfg, srv.name, false);
+      setTimeout(() => { PL.setMcpEnabled(cfg, srv.name, true); refreshMcps(); }, 150);
+      return plOk(srv.name + " restarting (re-enabled for next turn)");
+    }
+    case "tools": case "resources": case "prompts": {
+      const srv = find(name);
+      if (!srv) return plErr("server not found: " + (name || "?"));
+      return mcpAction(sub, srv, cfg);
+    }
+    case "logs": {
+      const srv = find(name);
+      if (!srv) return plErr("server not found: " + (name || "?"));
+      return mcpAction("logs", srv, cfg);
+    }
+    case "env": case "config": case "auth": {
+      const srv = find(name);
+      if (!srv) return plErr("server not found: " + (name || "?"));
+      return mcpAction(sub === "config" ? "env" : sub, srv, cfg);
+    }
+    case "status": {
+      const ours = mcpList();
+      return openPager("MCP STATUS", ours.length ? ours.map((s) => (s.enabled ? "● " : "○ ") + s.name.padEnd(22) + s.type + (s.url ? " · " + s.url : "")).join("\n") : "no MCP servers configured");
+    }
+    default: return openMcpManager();
+  }
+}
+function mcpAddFromArg(str) {
+  const parts = String(str || "").trim().split(/\s+/);
+  if (parts.length < 2) return plErr("usage: /mcps add <name> <command...> | <name> --url <url>");
+  const name = parts.shift();
+  if (parts[0] === "--url") {
+    const r = PL.addMcpServer(plCfg(), { name, type: "remote", url: parts[1], enabled: true });
+    if (!r.ok) return plErr(r.error);
+    refreshMcps();
+    return plOk("mcp server added: " + name);
+  }
+  const r = PL.addMcpServer(plCfg(), { name, type: "local", command: parts, enabled: true });
+  if (!r.ok) return plErr(r.error);
+  refreshMcps();
+  return plOk("mcp server added: " + name + " → " + parts.join(" "));
+}
+
+// --------------------------------------------------------- skills manager ---
+function skillRootFor(name) {
+  const roots = PL.skillRoots(state.cwd);
+  for (const r of roots) if (fs.existsSync(path.join(r, name, "SKILL.md"))) return r;
+  return roots[3];
+}
+function openSkillsManager() {
+  const skills = PL.discoverSkills({ cwd: state.cwd });
+  const items = skills.map((sk) => ({
+    label: (sk.disabled ? "○ " : "● ") + sk.name,
+    hint: "v" + sk.version,
+    desc: (sk.desc || "").slice(0, 60),
+    value: sk,
+  }));
+  items.push({ label: "＋ INSTALL SKILL", hint: "scaffold", desc: "Create a new SKILL.md", value: "__install__" });
+  items.push({ label: "⌕ SEARCH CATALOG", hint: String(PL.CATALOG.filter((p) => p.kind === "skill").length), desc: "Catalog skills not yet installed", value: "__catalog__" });
+  openPicker({
+    title: "SKILLS MANAGER",
+    subtitle: skills.length + " skill(s) · " + skills.filter((s) => !s.disabled).length + " active",
+    items,
+    onPick: (it) => {
+      if (it.value === "__install__") return skillInstallFlow();
+      if (it.value === "__catalog__") return openSkillCatalog();
+      openSkillMenu(it.value);
+    },
+  });
+}
+function openSkillMenu(sk) {
+  openPicker({
+    title: "SKILL — " + sk.name,
+    subtitle: "v" + sk.version + (sk.disabled ? " · disabled" : " · active"),
+    items: [
+      { label: "Info / docs", hint: "", desc: "Show SKILL.md content", value: "info" },
+      { label: sk.disabled ? "Enable" : "Disable", hint: "", desc: "Toggle skill activation", value: "toggle" },
+      { label: "Use in prompt", hint: "@" + sk.name, desc: "Insert @mention into composer", value: "use" },
+      { label: "Uninstall", hint: "", desc: "Delete the skill directory", value: "uninstall" },
+    ],
+    onPick: (it) => {
+      if (state.overlay) state.overlay = null;
+      if (it.value === "info") {
+        const info = PL.skillInfo({ cwd: state.cwd, name: sk.name });
+        return openPager("SKILL — " + sk.name, (info && info.docs) || sk.desc || "no docs");
+      }
+      if (it.value === "toggle") {
+        const r = PL.setSkillEnabled({ cwd: state.cwd, name: sk.name, enabled: !!sk.disabled });
+        if (!r.ok) return plErr(r.error);
+        note(sk.name + " → " + (r.enabled ? "enabled" : "disabled"));
+        return openSkillsManager();
+      }
+      if (it.value === "use") {
+        insertText("@" + sk.name + " ");
+        note("skill @" + sk.name + " added to prompt");
+        return;
+      }
+      if (it.value === "uninstall") {
+        return openConfirm("UNINSTALL SKILL?", sk.name + "\n\n" + sk.path, () => {
+          const r = PL.uninstallSkill({ cwd: state.cwd, name: sk.name, force: true });
+          if (!r.ok) return plErr(r.error);
+          plOk("skill removed: " + sk.name);
+          openSkillsManager();
+        });
+      }
+    },
+  });
+}
+function openSkillCatalog() {
+  const installed = new Set(PL.discoverSkills({ cwd: state.cwd }).map((s) => s.name.toLowerCase()));
+  const list = PL.CATALOG.filter((p) => p.kind === "skill");
+  openPicker({
+    title: "SKILL CATALOG",
+    subtitle: list.length + " catalog skill(s)",
+    items: list.map((e) => ({ label: (e.icon || "◆") + " " + e.name, hint: installed.has(e.name.toLowerCase()) ? "installed" : "install", desc: e.desc.slice(0, 60), value: e })),
+    onPick: (it) => pluginActions(it.value),
+  });
+}
+function skillInstallFlow() {
+  openInputOverlay("INSTALL SKILL", "format: <name> :: <description>", "", (v) => {
+    const [nm, ...d] = String(v || "").split("::");
+    if (!nm || !nm.trim()) return plErr("usage: <name> :: <description>");
+    const r = PL.installSkill({ name: nm.trim(), desc: d.join("::").trim() || ("skill: " + nm.trim()), cwd: state.cwd, stateDir: STATE_DIR });
+    if (!r.ok) return plErr(r.error);
+    plOk("skill installed → " + r.path);
+    openSkillsManager();
+  });
+}
+function commandSkills(arg) {
+  const a = String(arg || "").trim();
+  const [subRaw, ...rest] = a.split(/\s+/);
+  const sub = (subRaw || "list").toLowerCase();
+  const name = rest.join(" ").trim();
+  const roots = { cwd: state.cwd };
+  const find = (n) => PL.discoverSkills(roots).find((s) => s.name.toLowerCase() === n.toLowerCase() || s.name === n);
+  switch (sub) {
+    case "list": case "ls": case "browse": return openSkillsManager();
+    case "picker": return openSkillsPicker();
+    case "search": {
+      if (!name) return openSkillsManager();
+      const hits = PL.searchSkills(name, roots);
+      const catHits = PL.CATALOG.filter((p) => p.kind === "skill" && (p.name + " " + p.desc).toLowerCase().includes(name.toLowerCase()));
+      const items = hits.map((s) => ({ label: s.name, hint: s.disabled ? "disabled" : "active", desc: (s.desc || "").slice(0, 60), value: { type: "local", s } }))
+        .concat(catHits.filter((c) => !hits.some((h) => h.name.toLowerCase() === c.name.toLowerCase())).map((c) => ({ label: c.name, hint: "catalog", desc: c.desc.slice(0, 60), value: { type: "catalog", c } })));
+      if (!items.length) return plErr("no skills match: " + name);
+      return openPicker({
+        title: "SKILL SEARCH — " + name,
+        subtitle: items.length + " match(es)",
+        items,
+        onPick: (it) => it.value.type === "local" ? openSkillMenu(it.value.s) : pluginActions(it.value.c),
+      });
+    }
+    case "install": {
+      if (!name) return plErr("usage: /skills install <name>");
+      const cat = PL.getPlugin(name);
+      if (cat && cat.kind === "skill") return pluginAction("install", cat);
+      const r = PL.installSkill({ name, cwd: state.cwd, stateDir: STATE_DIR, desc: "skill: " + name });
+      if (!r.ok) return plErr(r.error);
+      return plOk("skill installed → " + r.path);
+    }
+    case "uninstall": case "remove": case "rm": {
+      const r = PL.uninstallSkill({ ...roots, name, force: true });
+      if (!r.ok) return plErr(r.error);
+      return plOk("skill removed: " + r.name);
+    }
+    case "enable": case "disable": {
+      const r = PL.setSkillEnabled({ ...roots, name, enabled: sub === "enable" });
+      if (!r.ok) return plErr(r.error);
+      return plOk(r.name + " " + sub + "d");
+    }
+    case "info": case "show": {
+      const info = PL.skillInfo({ ...roots, name });
+      if (!info) return plErr("skill not found: " + (name || "?"));
+      return openPager("SKILL — " + info.name, "path      " + info.path + "\nversion   " + info.version + "\nstatus    " + (info.disabled ? "disabled" : "active") + "\ndesc      " + info.desc + "\n\n" + info.docs);
+    }
+    default: return openSkillsManager();
+  }
 }
 
 // -------------------------------------------------------- advanced engine ---
@@ -1921,6 +2734,7 @@ function openSettingsPicker() {
     { label: "Swarm subagents", hint: state.swarmSlots.length + " active", desc: "Toggle lanes for /swarm", value: "swarm" },
     { label: "Minimal UI", hint: state.minimal ? "on" : "off", desc: "Hide panels and borders, compact header", value: "minimal" },
     { label: "Model router", hint: state.routerMode, desc: "Auto-select capability slot per task", value: "router" },
+    { label: "Plugins & marketplace", hint: PL.loadRegistry(STATE_DIR).plugins.length + " installed", desc: "Plugin settings, repositories, permissions", value: "plugins" },
   ];
   openPicker({
     title: "SETTINGS",
@@ -1936,6 +2750,7 @@ function openSettingsPicker() {
       else if (it.value === "swarm") openSwarmPicker();
       else if (it.value === "minimal") { state.minimal = !state.minimal; savePrefs(); note("minimal ui " + (state.minimal ? "on" : "off")); }
       else if (it.value === "router") { state.routerMode = state.routerMode === "auto" ? "manual" : "auto"; savePrefs(); note("router → " + state.routerMode); }
+      else if (it.value === "plugins") openPluginSettings();
       invalidate();
     },
   });
@@ -2044,6 +2859,7 @@ function updateMorgue() {
   };
   copyIf("scripts/morgue-tui.mjs", path.join(appDir, "morgue-tui.mjs"));
   copyIf("scripts/morgue-advanced.mjs", path.join(appDir, "morgue-advanced.mjs"));
+  copyIf("scripts/morgue-plugins.mjs", path.join(appDir, "morgue-plugins.mjs"));
   copyIf("packaging/egress-bridge.mjs", path.join(appDir, "desktop-pkg", "resources", "egress-bridge.mjs"));
   try {
     const prompt = path.join(src, "a.md");
@@ -3246,7 +4062,9 @@ function submitPrompt(prompt) {
   }
   const cp = captureCheckpoint(text);
   if (cp) { state.checkpoint = cp; state.undoStack.push(cp); state.redoStack = []; }
-  runEngine(augmentPromptWithMemory(text));
+  let finalPrompt = augmentPromptWithMemory(text);
+  try { finalPrompt += PL.agentHints(STATE_DIR, text); } catch {}
+  runEngine(finalPrompt);
 }
 function submitComposer() {
   const raw = state.input;
@@ -3772,6 +4590,17 @@ function parseKeys(flush) {
     handleKey({ name: "char", ch });
   }
 }
+function modKeyName(mod, ch) {
+  const ctrl = mod === 5 || mod === 6 || mod === 7 || mod === 8;
+  const alt = mod === 3 || mod === 4 || mod === 7 || mod === 8;
+  const shift = mod === 2 || mod === 4 || mod === 6 || mod === 8;
+  const letter = String(ch || "").toLowerCase();
+  if (!/^[a-z0-9]$/.test(letter)) return null;
+  if (ctrl && shift && !alt) return { name: "ctrl+shift+" + letter, ctrl: true, shift: true };
+  if (ctrl && !alt) return { name: "ctrl+" + letter, ctrl: true, shift };
+  if (alt && !ctrl) return { name: "alt+" + letter, alt: true, shift };
+  return null;
+}
 function decodeEscape(raw) {
   if (raw.startsWith("\x1bO")) {
     const c = raw[2];
@@ -3799,6 +4628,18 @@ function decodeEscape(raw) {
     if (final === "H") return { name: "home", ctrl };
     if (final === "F") return { name: "end", ctrl };
     if (final === "Z") return { name: "shift+tab" };
+    if (final === "u" && params.length >= 2) {
+      const key = modKeyName(params[params.length - 1], String.fromCharCode(params[0]));
+      if (key) return key;
+    }
+    if (params[0] === 27 && params.length >= 3) {
+      const key = modKeyName(params[1], String.fromCharCode(params[2]));
+      if (key) return key;
+    }
+    if (params.length >= 2 && /^[A-Za-z]$/.test(final) && params[0] !== 1) {
+      const key = modKeyName(params[params.length - 1], final);
+      if (key) return key;
+    }
     if (final === "~") {
       const n = params[0] || 0;
       if (n === 1 || n === 7) return { name: "home" };
@@ -4129,6 +4970,9 @@ function handleKey(ev) {
   if (ev.name === "f2") { state.view = "transcript"; invalidate(); return; }
   if (ev.name === "f3") { state.view = "board"; invalidate(); return; }
   if (ev.name === "f4") { openDiffOverlay(); return; }
+  if (ev.name === "ctrl+shift+p") { openMarketplace(); return; }
+  if (ev.name === "ctrl+shift+m") { openMcpManager(); return; }
+  if (ev.name === "ctrl+shift+k") { openSkillsManager(); return; }
   if (ev.name === "ctrl+p") { openPalette(); return; }
   if (ev.name === "ctrl+o") { openSessionPicker(); return; }
   if (ev.name === "ctrl+t") { setMode(activeMode().id === "plan" ? 0 : 1); return; }

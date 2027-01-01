@@ -221,6 +221,12 @@ install_tui() {
         chmod 644 -- "$PREFIX/lib/arcode/morgue-advanced.mjs"
         node --check "$PREFIX/lib/arcode/morgue-advanced.mjs"
     fi
+    local plg="$SRC/scripts/morgue-plugins.mjs"
+    if [ -f "$plg" ]; then
+        cp -- "$plg" "$PREFIX/lib/arcode/morgue-plugins.mjs"
+        chmod 644 -- "$PREFIX/lib/arcode/morgue-plugins.mjs"
+        node --check "$PREFIX/lib/arcode/morgue-plugins.mjs"
+    fi
     local prompt="$SRC/a.md"
     local gdir="$HOME/.config/opencode"
     if [ -f "$prompt" ]; then

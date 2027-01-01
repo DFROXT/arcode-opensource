@@ -43,6 +43,8 @@ const REQUIRED = [
   'scripts/test-fetch-engine.mjs', 'scripts/test-tor-prompt.mjs',
   'scripts/smoke-linux-engine.mjs',
   'scripts/morgue-advanced.mjs', 'scripts/test-morgue-advanced.mjs',
+  'scripts/morgue-plugins.mjs', 'scripts/test-morgue-plugins.mjs',
+  'scripts/test-morgue-tui-plugins.mjs', 'docs/PLUGINS.md',
   'scripts/renderer-startup.mjs', 'scripts/renderer.test.mjs',
   'scripts/test-matugen-theme.sh',
   'docs/renderer-verification.md', 'docs/DESKTOP-THEME.md',
