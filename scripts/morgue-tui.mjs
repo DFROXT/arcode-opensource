@@ -15,6 +15,7 @@ import path from "node:path";
 import os from "node:os";
 import * as ADV from "./morgue-advanced.mjs";
 import * as PL from "./morgue-plugins.mjs";
+import * as SC from "./morgue-screencast.mjs";
 
 const ESC = "\x1b[";
 const RESET = ESC + "0m";
@@ -593,6 +594,7 @@ const COMMANDS = [
   { name: "snapshot",    args: "[name]",        desc: "Capture project state" },
   { name: "compare",     args: "<prompt>",      desc: "Compare model outputs" },
   { name: "cost",        args: "",              desc: "Token and cost breakdown" },
+  { name: "record",       args: "[start|stop|reel|send|status|list]", desc: "Screen record + Telegram video" },
   { name: "export-session", args: "",           desc: "Export complete session" },
   { name: "repair",      args: "",              desc: "Repair MORGUE installation" },
   { name: "migrate",     args: "",              desc: "Migrate configuration" },
@@ -739,6 +741,7 @@ function executeCommand(name, arg) {
     case "snapshot": return commandSnapshot(arg);
     case "compare": return commandCompare(arg);
     case "cost": return commandCost();
+    case "record": return commandRecord(arg);
     case "export-session": return exportSessionFull();
     case "repair": return commandRepair();
     case "migrate": return commandMigrate();
@@ -1257,6 +1260,86 @@ function openPluginsPager() {
   openPager("PLUGINS", (r.out || r.err || "").trim() || "No plugins found");
 }
 
+
+
+// ------------------------------------------------------------ screencast ---
+function commandRecord(arg) {
+  const a = String(arg || "").trim();
+  const [subRaw, ...rest] = a.split(/\s+/);
+  const sub = (subRaw || "status").toLowerCase();
+  if (!SC.ffmpegAvailable() && sub !== "status" && sub !== "list") return plErr("ffmpeg not installed — apt-get install ffmpeg");
+  if (sub === "start" || sub === "on") {
+    const r = SC.startRecording({ fps: 15, size: "1280x720" });
+    if (!r.ok) return plErr("record start: " + r.error);
+    plOk("recording live screen → " + r.recording.file + " (display " + r.recording.display + ")");
+    note("recording… /record stop when done");
+    return;
+  }
+  if (sub === "stop" || sub === "off") {
+    const r = SC.stopRecording({});
+    if (!r.ok) return plErr("record stop: " + r.error);
+    const mb = (r.recording.size / 1024 / 1024).toFixed(1);
+    plOk("recording stopped — " + mb + " MB → " + r.recording.file + " · /record send to deliver");
+    invalidate();
+    return;
+  }
+  if (sub === "send" || sub === "upload") {
+    const st = SC.recordingStatus();
+    let file = rest.join(" ").trim();
+    if (!file) {
+      if (st.status === "recording") return plErr("still recording — /record stop first");
+      file = st.file || "";
+    }
+    if (!file || !fs.existsSync(file)) {
+      const list = SC.recordingsList();
+      if (!list.length) return plErr("no recordings yet — /record start or /record reel");
+      file = list[0].path;
+    }
+    note("uploading to Telegram…");
+    SC.deliver(file, { caption: "🩸 MORGUE screencast — live Linux screen capture. " + path.basename(file) })
+      .then((m) => { plOk("sent to Telegram → message_id " + m.message_id); invalidate(); })
+      .catch((e) => { plErr("telegram upload failed: " + e.message); invalidate(); });
+    return;
+  }
+  if (sub === "reel" || sub === "demo") {
+    note("rendering feature reel…");
+    setTimeout(() => {
+      const r = SC.featureReel({ duration: 42 });
+      if (!r.ok) return plErr("reel: " + r.error);
+      plOk("feature reel rendered — " + (r.size / 1024 / 1024).toFixed(1) + " MB → " + r.file + " · /record send " + path.basename(r.file));
+      invalidate();
+    }, 30);
+    return;
+  }
+  if (sub === "type" || sub === "typing") {
+    const t = SC.terminalReel({});
+    if (!t.ok) return plErr("typing reel: " + t.error);
+    plOk("typing feature reel launched on " + t.display + " — /record start pehle, phir /record stop + send");
+    return;
+  }
+  if (sub === "list") {
+    const list = SC.recordingsList();
+    return openPager("RECORDINGS", list.length ? list.map((r) => (r.file + "").padEnd(46) + (r.size / 1024 / 1024).toFixed(1) + " MB  " + new Date(r.mtime).toLocaleString()).join("\n") : "no recordings yet — /record reel or /record start");
+  }
+  if (sub === "tg" || sub === "bot") {
+    const cfg = SC.tgConfig();
+    return openPager("TELEGRAM DELIVERY", "bot token  " + cfg.token.split(":")[0] + ":***\nchat id    " + cfg.chat + "\napi        https://api.telegram.org\n\n/record send <file> delivers the newest capture.");
+  }
+  // status
+  const st = SC.recordingStatus();
+  const lines = [
+    "SCREENCAST STATUS",
+    "",
+    "state       " + st.status,
+    st.status === "recording" ? "elapsed     " + st.seconds + "s\nfile        " + st.file + "\npid         " + st.pid : "",
+    "ffmpeg      " + (SC.ffmpegAvailable() ? "ok" : "missing"),
+    "display     " + (process.env.DISPLAY || (fs.existsSync("/tmp/.X11-unix/X99") ? ":99 (Xvfb)" : "none — auto-starts on record")),
+    "recordings  " + SC.recordingsList().length,
+    "",
+    "/record start · /record stop · /record send · /record reel · /record type · /record list",
+  ].filter((l) => l !== "").join("\n");
+  openPager("RECORD", lines);
+}
 
 // ---------------------------------------------------- plugin ecosystem ---
 function plCfg() { return path.join(os.homedir(), ".config", "opencode", "opencode.json"); }
@@ -2860,6 +2943,7 @@ function updateMorgue() {
   copyIf("scripts/morgue-tui.mjs", path.join(appDir, "morgue-tui.mjs"));
   copyIf("scripts/morgue-advanced.mjs", path.join(appDir, "morgue-advanced.mjs"));
   copyIf("scripts/morgue-plugins.mjs", path.join(appDir, "morgue-plugins.mjs"));
+  copyIf("scripts/morgue-screencast.mjs", path.join(appDir, "morgue-screencast.mjs"));
   copyIf("packaging/egress-bridge.mjs", path.join(appDir, "desktop-pkg", "resources", "egress-bridge.mjs"));
   try {
     const prompt = path.join(src, "a.md");

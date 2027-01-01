@@ -55,4 +55,10 @@ assert.match(tui, /case "engine": case "raw": return openPluginsPager\(\)/);
 assert.match(tui, /case "raw": return openMcpsPager\(\)/);
 assert.match(tui, /case "picker": return openSkillsPicker\(\)/);
 
+// screencast wiring
+assert.match(tui, /import \* as SC from "\.\/morgue-screencast\.mjs"/);
+assert.match(tui, /case "record": return commandRecord\(arg\)/);
+assert.match(tui, /copyIf\("scripts\/morgue-screencast\.mjs"/);
+assert.ok(tui.includes('"record"'), "record command registered");
+
 console.log("morgue-tui plugin wiring tests: PASS");

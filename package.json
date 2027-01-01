@@ -27,7 +27,8 @@
     "test:qoder-auth": "node scripts/test-qoder-auth.mjs",
     "test:advanced": "node scripts/test-morgue-advanced.mjs",
     "test:plugins": "node scripts/test-morgue-plugins.mjs",
-    "test:tui-plugins": "node scripts/test-morgue-tui-plugins.mjs"
+    "test:tui-plugins": "node scripts/test-morgue-tui-plugins.mjs",
+    "test:screencast": "node scripts/test-morgue-screencast.mjs"
   },
   "engines": {
     "node": ">=22"
