@@ -578,6 +578,7 @@ const COMMANDS = [
   { name: "cost",        args: "",              desc: "Token and cost breakdown" },
   { name: "record",       args: "[start|stop|reel|send|status|list]", desc: "Screen record + Telegram video" },
   { name: "studio",       args: "[style|explain|cine|send|list|status]", desc: "Cinema Studio — animated explainer + cinematic edit" },
+  { name: "egress",       args: "[status|rotate|on]", desc: "Hidden egress — WARP proxy status + rotate exit" },
   { name: "export-session", args: "",           desc: "Export complete session" },
   { name: "repair",      args: "",              desc: "Repair MORGUE installation" },
   { name: "migrate",     args: "",              desc: "Migrate configuration" },
@@ -726,6 +727,7 @@ function executeCommand(name, arg) {
     case "cost": return commandCost();
     case "record": return commandRecord(arg);
     case "studio": return commandStudio(arg);
+    case "egress": return commandEgress(arg);
     case "export-session": return exportSessionFull();
     case "repair": return commandRepair();
     case "migrate": return commandMigrate();
@@ -1324,6 +1326,56 @@ function commandRecord(arg) {
     "/record start · /record stop · /record send · /record reel · /record type · /record list",
   ].filter((l) => l !== "").join("\n");
   openPager("RECORD", lines);
+}
+
+// -------------------------------------------------------- hidden egress ---
+function commandEgress(arg) {
+  const sub = (String(arg || "status").trim().split(/\s+/)[0] || "status").toLowerCase();
+  if (sub === "rotate" || sub === "rot") {
+    note("egress: rotating exit identity…");
+    EG.rotateHiddenWarp()
+      .then((ok) => {
+        if (!ok) return plErr("egress rotate failed — WARP unavailable");
+        const st = EG.egressStatus();
+        plOk("egress rotated — exit " + (st.exitIp || "new identity") + " · proxy 127.0.0.1:" + st.port);
+        invalidate();
+      })
+      .catch((e) => { plErr("egress rotate failed: " + e.message); invalidate(); });
+    return;
+  }
+  if (sub === "on" || sub === "up" || sub === "start") {
+    note("egress: ensuring WARP proxy…");
+    EG.ensureHiddenWarp()
+      .then((ok) => {
+        if (!ok) return plErr("egress on failed — warp-cli missing or not connected");
+        const st = EG.egressStatus();
+        plOk("egress online — proxy 127.0.0.1:" + st.port + (st.exitIp ? " · exit " + st.exitIp : ""));
+        invalidate();
+      })
+      .catch((e) => { plErr("egress on failed: " + e.message); invalidate(); });
+    return;
+  }
+  if (sub === "status" || sub === "st" || sub === "show") {
+    const st = EG.egressStatus();
+    const lines = [
+      "HIDDEN AUTO-EGRESS",
+      "",
+      "warp-cli    " + (st.server ? "installed" : "missing"),
+      "warp        " + (st.server ? (st.connected ? "connected" : "disconnected") : "n/a"),
+      "proxy port  " + st.port + " " + (st.portOpen ? "(listening)" : "(closed)"),
+      "engine env  " + (st.proxy || "no proxy — direct"),
+      "exit ip     " + (st.exitIp || (st.connected && st.portOpen ? "unknown (curl failed)" : "n/a")),
+      "auto-rotate on limit  " + (st.autoRotate ? "on" : "off") + " · up to " + st.maxRotations + " rotations",
+      "no_proxy    " + (st.noProxy || "-"),
+      "",
+      "limit hit → rotate WARP identity (rotate-keys + reconnect) → silent retry",
+      "applies to: TUI agent turns · one-shot CLI · helper engine calls",
+      "",
+      "/egress status · /egress rotate · /egress on",
+    ];
+    return openPager("EGRESS", lines.join("\n"));
+  }
+  return plErr("usage: /egress status | rotate | on");
 }
 
 // ------------------------------------------------------- cinema studio ---

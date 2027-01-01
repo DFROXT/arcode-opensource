@@ -150,6 +150,15 @@ try {
   const asyncRot = await EG.rotateHiddenWarp({ rounds: 2 });
   assert.equal(asyncRot, true, "async rotateHiddenWarp succeeds");
 
+  // egressStatus snapshot works
+  const st = EG.egressStatus();
+  assert.equal(typeof st.server, "boolean", "status has server flag");
+  assert.equal(typeof st.connected, "boolean", "status has connected flag");
+  assert.equal(st.port, 40000, "status reports warp port");
+  assert.equal(st.autoRotate, true, "status reports auto-rotate on");
+  assert.ok(st.maxRotations >= 1, "status reports rotation budget");
+  assert.ok(st.proxy.includes("127.0.0.1:40000"), "status reports engine proxy env");
+
   // module contains no embedded credentials
   assert.doesNotMatch(src, /AIza|AQ\.Ab|telegram.*token|\b\d{8,}:[A-Za-z0-9_-]{20,}\b/i, "no secrets embedded");
 } finally {
@@ -165,5 +174,9 @@ assert.match(tui, /EG\.rotateHiddenWarp\(/, "silent warp rotation delegates to e
 assert.match(tui, /EG\.runHiddenEngineSync\(/, "runEngineText uses hidden rotation retry");
 assert.match(tui, /EG\.runHiddenStream\(/, "one-shot CLI uses hidden rotation retry");
 assert.match(tui, /EG\.ensureHiddenWarp\(/, "startup silently ensures warp proxy");
+assert.match(tui, /name: "egress"/, "egress slash command registered");
+assert.match(tui, /case "egress": return commandEgress\(arg\)/, "egress dispatch present");
+assert.match(tui, /function commandEgress/, "egress handler present");
+assert.match(tui, /EG\.egressStatus\(/, "egress status wired");
 
 console.log("morgue-egress tests: PASS (env translation, warp ensure, silent rotate, retry, TUI wiring)");

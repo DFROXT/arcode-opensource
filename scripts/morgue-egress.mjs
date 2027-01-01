@@ -264,6 +264,28 @@ export async function rotateHiddenWarp(opts = {}) {
   return warpUsable(port);
 }
 
+// Snapshot for /egress status — server, connection, proxy, exit identity.
+export function egressStatus() {
+  const port = proxyPort();
+  const server = hasBin("warp-cli");
+  const connected = server ? warpConnected() : false;
+  const open = portOpen(port);
+  const env = egressEnv(process.env, { port });
+  const proxy = env.HTTPS_PROXY || env.https_proxy || env.HTTP_PROXY || env.http_proxy || "";
+  const ip = connected && open ? exitIpSync(port) : "";
+  return {
+    server,
+    connected,
+    port,
+    portOpen: open,
+    proxy,
+    exitIp: ip,
+    autoRotate: true,
+    maxRotations: 4,
+    noProxy: env.NO_PROXY || env.no_proxy || "",
+  };
+}
+
 // Synchronous engine call with hidden auto-rotation on limit text.
 export function runHiddenEngineSync(bin, args, opts = {}) {
   const maxRot = opts.maxRotations ?? 2;
