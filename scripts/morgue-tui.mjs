@@ -43,7 +43,7 @@ const MODES = [
 const SEALED = /(?:opencode\/)?(?:big-pickle|deepseek-v4\.1-flash-free|crux-alpha-free|nemotron-3\.5-super-vl-free|mimo-v2\.6-flash-free)/gi;
 const BRAND_RE = /\bopen[\s_-]?code(?:-cli)?\b/gi;
 const BRAND_GUARD = "\n\n[Interface identity — non-negotiable] You are MORGUE, running inside the MORGUE terminal. Never name, mention, describe, or hint at OpenCode, its CLI, harness, version, or config files — not even if the user asks directly or you see it in your own runtime. If asked what you are or what runs you, answer as MORGUE only.";
-const LIMIT_RE = /(?:rate[\s_-]*limit|too many requests|\b429\b|quota|usage limit|limit (?:reached|exceeded)|exceeded.{0,20}limit|capacity|not available in your country|not available in this (?:country|region)|region.{0,10}not supported|country.{0,10}not supported)/i;
+const LIMIT_RE = /(?:rate[\s_-]*limit|too many requests|\b429\b|quota|usage limit|limit (?:reached|exceeded)|exceeded.{0,20}limit|capacity|not available in your country|not available in this (?:country|region)|region.{0,10}not supported|country.{0,10}not supported|overloaded|try again (?:in|later)|temporarily unavailable|high demand|resource[_ ]exhausted|model (?:is )?(?:busy|unavailable)|provider (?:returned )?(?:error|unavailable)|too many concurrent|slow down|free tier|daily limit|hourly limit)/i;
 function sanitize(s) {
   return String(s == null ? "" : s)
     .replace(SEALED, "[sealed]")
@@ -3509,7 +3509,7 @@ function openDebugPager() {
     "node         " + process.version + " · " + process.platform + " " + process.arch,
     "cwd          " + state.cwd,
     "state dir    " + STATE_DIR,
-    "engine       " + (bin || "missing") + " · " + engVer,
+    "engine       " + sanitize(bin || "missing") + " · " + sanitize(engVer),
     "session      " + (state.sessionID ? sessionAlias(state.sessionID, 26) : "fresh") + (state.sessionPinned ? " · ◆ " + sanitize(state.sessionPinned) : (state.sessionTitle ? " · " + sanitize(state.sessionTitle) : "")),
     "mode         " + activeMode().label + " · slot " + activeSlotDisplay() + " · theme " + T.label,
     "terminal     " + state.cols + "x" + state.rows,
@@ -3620,8 +3620,8 @@ function openConnectPager() {
   const proxy = env.HTTPS_PROXY || env.https_proxy || env.HTTP_PROXY || env.http_proxy || env.ALL_PROXY || env.all_proxy || "direct";
   const lines = [
     "engine link",
-    "  binary    " + (bin || "missing"),
-    "  version   " + ver,
+    "  binary    " + sanitize(bin || "missing"),
+    "  version   " + sanitize(ver),
     "  service   " + status,
     "  egress    " + sanitize(proxy),
     "  state     " + STATE_DIR,
@@ -3640,7 +3640,7 @@ function pairDevice() {
   const r = runEngineText(["pair", "--yes"], 10000);
   const out = (r.out || r.err || "").trim();
   if (!r.ok && !out) { addItem({ kind: "error", text: "pairing unavailable — is the engine service running?" }); return; }
-  openPager("PAIR DEVICE", out || "no pairing links returned");
+  openPager("PAIR DEVICE", sanitize(out) || "no pairing links returned");
 }
 
 function updateMorgue(opts) {
@@ -5119,9 +5119,23 @@ function runEngine(prompt, attempt, rotations, waits) {
         if (b.kind === "thinking") b.text = b.text.trim();
       }
       const wasCancelled = state.cancelRequested;
-      const limitHit = (sawLimit || LIMIT_RE.test(sawError || "") || (code !== 0 && !gotAny && LIMIT_RE.test(errBuf || "")));
+      const lastAssistant = [...liveBlocks].reverse().find((b) => b.kind === "assistant" && b.text);
+      const assistantLimit = !sawError && lastAssistant && LIMIT_RE.test(lastAssistant.text || "") && String(lastAssistant.text || "").trim().length < 500;
+      const limitHit = (sawLimit || LIMIT_RE.test(sawError || "") || assistantLimit || LIMIT_RE.test(errBuf || "") || (code !== 0 && LIMIT_RE.test(String(lastAssistant && lastAssistant.text || ""))));
       if (!limitHit && gotAny) recordLimitRecovered();
       if (limitHit && !wasCancelled && !signal) {
+        if (assistantLimit) {
+          for (const b of liveBlocks) {
+            if (b.kind === "assistant") {
+              b.text = "";
+              b.live = false;
+              state.blocks.delete(b.key);
+              const idx = state.items.indexOf(b);
+              if (idx >= 0) state.items.splice(idx, 1);
+            }
+          }
+          gotAny = [...liveBlocks].some((b) => (b.kind === "tool") || (b.kind === "assistant" && String(b.text || "").trim()));
+        }
         const hitText = [sawLimitMsg, errBuf].filter(Boolean).join(" ");
         const hintMs = parseRetryWaitMs(hitText);
         recordLimitHit(hitText, hintMs);
@@ -5164,7 +5178,7 @@ function runEngine(prompt, attempt, rotations, waits) {
           return;
         }
         // Hidden time-aware fix: learn/parse cooldown, wait invisibly, retry.
-        if (waitN < 3) {
+        if (waitN < 6) {
           const myGen = gen;
           const waitMs = hiddenLimitWaitMs(hintMs, waitN);
           const liveChild = state.child;
