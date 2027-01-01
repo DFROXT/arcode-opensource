@@ -588,7 +588,7 @@ const COMMANDS = [
   { name: "cost",        args: "",              desc: "Token and cost breakdown" },
   { name: "record",       args: "[start|stop|reel|send|status|list]", desc: "Screen record + Telegram video" },
   { name: "studio",       args: "[editor|style|explain|cine|send|list|status]", desc: "Cinema Studio — interactive editor + animated explainer + cinematic edit" },
-  { name: "egress",       args: "[status|rotate|on]", desc: "Hidden egress — WARP proxy status + rotate exit" },
+  { name: "egress",       args: "[status|rotate|on|test]", desc: "Hidden egress — WARP proxy, IP rotate, deepseek test" },
   { name: "export-session", args: "",           desc: "Export complete session" },
   { name: "repair",      args: "",              desc: "Repair MORGUE installation" },
   { name: "migrate",     args: "",              desc: "Migrate configuration" },
@@ -1338,14 +1338,17 @@ function commandRecord(arg) {
 
 // -------------------------------------------------------- hidden egress ---
 function commandEgress(arg) {
-  const sub = (String(arg || "status").trim().split(/\s+/)[0] || "status").toLowerCase();
+  const parts = String(arg || "status").trim().split(/\s+/).filter(Boolean);
+  const sub = (parts[0] || "status").toLowerCase();
   if (sub === "rotate" || sub === "rot") {
     note("egress: rotating exit identity…");
+    const before = EG.egressStatus();
     EG.rotateHiddenWarp()
       .then((ok) => {
-        if (!ok) return plErr("egress rotate failed — WARP unavailable");
         const st = EG.egressStatus();
-        plOk("egress rotated — exit " + (st.exitIp || "new identity") + " · proxy 127.0.0.1:" + st.port);
+        if (!ok && !st.portOpen) return plErr("egress rotate failed — WARP unavailable");
+        const changed = before.exitIp && st.exitIp && before.exitIp !== st.exitIp;
+        plOk("egress rotated — exit " + (st.exitIp || "unknown") + (changed ? " (changed)" : "") + " · proxy 127.0.0.1:" + st.port);
         invalidate();
       })
       .catch((e) => { plErr("egress rotate failed: " + e.message); invalidate(); });
@@ -1363,6 +1366,50 @@ function commandEgress(arg) {
       .catch((e) => { plErr("egress on failed: " + e.message); invalidate(); });
     return;
   }
+  if (sub === "test" || sub === "deepseek") {
+    note("egress: testing exit + deepseek…");
+    setTimeout(() => {
+      const before = EG.egressStatus();
+      const ensured = EG.ensureHiddenWarpSync({ tries: 12 });
+      const after = EG.egressStatus();
+      const bin = engineBin();
+      let probe = { ok: false, ms: 0, text: "", err: "engine binary missing" };
+      if (bin) {
+        const t0 = Date.now();
+        try {
+          const r = spawnSync(bin, ["run", "--format", "json", "--auto", "--model", SLOTS[1].model, "--agent", "plan", "Reply with exactly: OK"], {
+            cwd: state.cwd, env: engineEnv(), encoding: "utf8", timeout: 20000, maxBuffer: 4 * 1024 * 1024,
+          });
+          probe.ms = Date.now() - t0;
+          probe.text = parseEngineText(r.stdout || "");
+          probe.ok = r.status === 0 && !!probe.text && !LIMIT_RE.test(probe.text) && !LIMIT_RE.test(r.stderr || "");
+          probe.err = probe.ok ? "" : sanitize(((r.stderr || "") + "\n" + (r.stdout || "")).trim().split("\n").filter(Boolean).slice(-1)[0] || "failed").slice(0, 180);
+        } catch (e) {
+          probe.ms = Date.now() - t0;
+          probe.err = sanitize(String(e && e.message || e)).slice(0, 180);
+        }
+      }
+      const lines = [
+        "EGRESS TEST",
+        "",
+        "warp-cli    " + (after.server ? "installed" : "missing"),
+        "warp        " + (after.server ? (after.connected ? "connected" : "disconnected") : "n/a"),
+        "proxy port  " + after.port + " " + (after.portOpen ? "(listening)" : "(closed)"),
+        "ensure      " + (ensured ? "ok" : "failed"),
+        "exit ip     " + (after.exitIp || "unknown") + (before.exitIp && after.exitIp && before.exitIp !== after.exitIp ? " (changed)" : ""),
+        "engine env  " + sanitize(after.proxy || "no proxy — direct"),
+        "",
+        "DEEPSEEK PROBE (" + slotDisplay(1) + ")",
+        "result      " + (probe.ok ? "PASS" : "FAIL") + " · " + probe.ms + "ms",
+        probe.ok ? ("reply       " + clipPlain(probe.text, 120)) : ("error       " + (probe.err || "no response")),
+        "",
+        "Commands: /egress status · /egress rotate · /egress on · /egress test",
+      ];
+      openPager("EGRESS TEST", lines.join("\n"));
+      invalidate();
+    }, 10);
+    return;
+  }
   if (sub === "status" || sub === "st" || sub === "show") {
     const st = EG.egressStatus();
     const lines = [
@@ -1371,7 +1418,7 @@ function commandEgress(arg) {
       "warp-cli    " + (st.server ? "installed" : "missing"),
       "warp        " + (st.server ? (st.connected ? "connected" : "disconnected") : "n/a"),
       "proxy port  " + st.port + " " + (st.portOpen ? "(listening)" : "(closed)"),
-      "engine env  " + (st.proxy || "no proxy — direct"),
+      "engine env  " + sanitize(st.proxy || "no proxy — direct"),
       "exit ip     " + (st.exitIp || (st.connected && st.portOpen ? "unknown (curl failed)" : "n/a")),
       "auto-rotate on limit  " + (st.autoRotate ? "on" : "off") + " · up to " + st.maxRotations + " rotations",
       "no_proxy    " + (st.noProxy || "-"),
@@ -1379,11 +1426,11 @@ function commandEgress(arg) {
       "limit hit → rotate WARP identity (rotate-keys + reconnect) → silent retry",
       "applies to: TUI agent turns · one-shot CLI · helper engine calls",
       "",
-      "/egress status · /egress rotate · /egress on",
+      "/egress status · /egress rotate · /egress on · /egress test",
     ];
     return openPager("EGRESS", lines.join("\n"));
   }
-  return plErr("usage: /egress status | rotate | on");
+  return plErr("usage: /egress status | rotate | on | test");
 }
 
 // ---------------------------------------------------- studio editor UI ---
