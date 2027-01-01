@@ -592,7 +592,7 @@ const COMMANDS = [
   { name: "restart",     args: "",              desc: "Restart the engine service" },
   { name: "connect",     args: "",              desc: "Engine link and capability status" },
   { name: "pair",        args: "",              desc: "Pair device links" },
-  { name: "update",      args: "",              desc: "Pull latest repo + sync all modules (also: m update)" },
+  { name: "update",      args: "",              desc: "Update MORGUE inside the CLI: pull latest, sync, and reload" },
   { name: "highlights",  args: "",              desc: "Show release highlights" },
   { name: "variants",    args: "",              desc: "Model variants" },
   { name: "worktrees",   args: "",              desc: "Manage git worktrees" },
@@ -741,7 +741,7 @@ function executeCommand(name, arg) {
     case "restart": return restartEngine();
     case "connect": return openConnectPager();
     case "pair": return pairDevice();
-    case "update": return updateInfo();
+    case "update": return commandUpdate();
     case "highlights": return highlightsPager();
     case "variants": return variantsInfo();
     case "worktrees": return openWorktrees();
@@ -3737,7 +3737,52 @@ function updateMorgue(opts) {
   invalidate();
   return { ok: pull.status === 0, lines, commit, updated: copied };
 }
-function updateInfo() { updateMorgue(); }
+function relaunchTui() {
+  if (exitState) return;
+  exitState = true;
+  try { saveRecoveryState(true); } catch {}
+  try { if (state.child) state.child.kill("SIGTERM"); } catch {}
+  for (const lane of state.lanes) { try { if (lane.child) lane.child.kill("SIGTERM"); } catch {} }
+  for (const ch of state.bgChildren.values()) { try { ch.kill("SIGTERM"); } catch {} }
+  if (keyState.escTimer) clearTimeout(keyState.escTimer);
+  if (state.prefixTimer) clearTimeout(state.prefixTimer);
+  try {
+    if (state.overlay && state.overlay.kind === "studio") {
+      state.overlay.closed = true;
+      if (state.overlay.playTimer) clearInterval(state.overlay.playTimer);
+      if (state.overlay.pollTimer) clearInterval(state.overlay.pollTimer);
+    }
+  } catch {}
+  try {
+    if (process.stdin.isTTY) {
+      if (process.stdin.isRaw) process.stdin.setRawMode(false);
+      process.stdin.pause();
+      process.stdin.removeAllListeners("data");
+    }
+  } catch {}
+  try { process.stdout.write(ESC + "?1000l" + ESC + "?1006l" + ESC + "?2004l" + ESC + "?7h" + ESC + "?25h" + ESC + "?1049l" + RESET); } catch {}
+  let code = 0;
+  try {
+    const r = spawnSync(process.execPath, process.argv.slice(1), { stdio: "inherit", env: process.env });
+    code = r.error ? 1 : (r.status == null ? 1 : r.status);
+  } catch { code = 1; }
+  process.exit(code);
+}
+
+function commandUpdate() {
+  addItem({ kind: "system", text: "◈ MORGUE update — pulling latest build…" });
+  invalidate();
+  const res = updateMorgue({ headless: true });
+  if (!res || !res.ok) {
+    const detail = res && res.lines ? res.lines.filter((l) => l.trim()).slice(-1)[0] : "git pull failed";
+    addItem({ kind: "error", text: "update failed — " + String(detail || "unknown").slice(0, 160) });
+    invalidate();
+    return;
+  }
+  addItem({ kind: "system", text: "◈ updated to " + (res.commit || "latest") + " — reloading MORGUE…" });
+  invalidate();
+  setTimeout(() => relaunchTui(), 320);
+}
 
 function highlightsPager() {
   const lines = [
