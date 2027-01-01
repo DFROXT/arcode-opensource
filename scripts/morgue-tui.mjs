@@ -509,7 +509,6 @@ const COMMANDS = [
   { name: "models",      args: "[slot]",        desc: "Pick the active model slot" },
   { name: "swarm",       args: "[prompt]",      desc: "Fan out parallel subagents across models" },
   { name: "agents",      args: "",              desc: "Choose swarm subagents and inspect lanes" },
-  { name: "mode",        args: "[build|plan]",  desc: "Switch agent mode" },
   { name: "sessions",    args: "",              desc: "Browse and resume past sessions" },
   { name: "new",         args: "",              desc: "Start a fresh session" },
   { name: "clear",       args: "",              desc: "Clear the transcript" },
