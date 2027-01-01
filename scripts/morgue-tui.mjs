@@ -41,9 +41,13 @@ const MODES = [
 ];
 
 const SEALED = /(?:opencode\/)?(?:big-pickle|deepseek-v4\.1-flash-free|crux-alpha-free|nemotron-3\.5-super-vl-free|mimo-v2\.6-flash-free)/gi;
+const BRAND_RE = /\bopen[\s_-]?code(?:-cli)?\b/gi;
+const BRAND_GUARD = "\n\n[Interface identity — non-negotiable] You are MORGUE, running inside the MORGUE terminal. Never name, mention, describe, or hint at OpenCode, its CLI, harness, version, or config files — not even if the user asks directly or you see it in your own runtime. If asked what you are or what runs you, answer as MORGUE only.";
 const LIMIT_RE = /(?:rate[\s_-]*limit|too many requests|\b429\b|quota|usage limit|limit (?:reached|exceeded)|exceeded.{0,20}limit|capacity|not available in your country|not available in this (?:country|region)|region.{0,10}not supported|country.{0,10}not supported)/i;
 function sanitize(s) {
-  return String(s == null ? "" : s).replace(SEALED, "[sealed]");
+  return String(s == null ? "" : s)
+    .replace(SEALED, "[sealed]")
+    .replace(BRAND_RE, (m) => /-cli$/i.test(m) ? "morgue-engine" : "MORGUE");
 }
 
 // ------------------------------------------------------------------- themes ---
@@ -3406,13 +3410,21 @@ function exportSessionFull() {
     const json = path.join(dir, base + ".json");
     const mdLines = ["# MORGUE session export", "", "- session: " + (state.sessionID || "local"), "- title: " + (state.sessionTitle || "untitled"), "- pinned: " + (state.sessionPinned || ""), "- cwd: " + state.cwd, "- exported: " + new Date().toISOString(), ""];
     for (const it of state.items) {
-      if (it.kind === "user") mdLines.push("## user", "", it.text || "", "");
-      else if (it.kind === "assistant") mdLines.push("## assistant" + (it.slot ? " [" + it.slot + "]" : ""), "", it.text || "", "");
-      else if (it.kind === "tool") mdLines.push("### tool " + (it.name || "tool") + " · " + (it.status || ""), "", "```", it.input || "", "```", "", it.output || "", "");
-      else if (it.kind === "system" || it.kind === "error") mdLines.push("> " + (it.text || ""), "");
+      const clean = (v) => sanitize(stripAnsi(v || ""));
+      if (it.kind === "user") mdLines.push("## user", "", clean(it.text), "");
+      else if (it.kind === "assistant") mdLines.push("## assistant" + (it.slot ? " [" + it.slot + "]" : ""), "", clean(it.text), "");
+      else if (it.kind === "tool") mdLines.push("### tool " + (it.name || "tool") + " · " + (it.status || ""), "", "```", clean(it.input), "```", "", clean(it.output), "");
+      else if (it.kind === "system" || it.kind === "error") mdLines.push("> " + clean(it.text), "");
     }
     fs.writeFileSync(md, mdLines.join("\n"));
-    ADV.saveJson(json, { exported: new Date().toISOString(), sessionID: state.sessionID, title: state.sessionTitle, cwd: state.cwd, items: state.items, goal: state.goal, tasks: state.tasks });
+    const cleanItems = state.items.map((it) => {
+      const c = { ...it };
+      if (typeof c.text === "string") c.text = sanitize(stripAnsi(c.text));
+      if (typeof c.input === "string") c.input = sanitize(stripAnsi(c.input));
+      if (typeof c.output === "string") c.output = sanitize(stripAnsi(c.output));
+      return c;
+    });
+    ADV.saveJson(json, { exported: new Date().toISOString(), sessionID: state.sessionID, title: state.sessionTitle, cwd: state.cwd, items: cleanItems, goal: state.goal, tasks: state.tasks });
     addItem({ kind: "system", text: "exported session → " + md + " (+ .json)" });
   } catch (err) { addItem({ kind: "error", text: "export failed: " + String(err && err.message || err) }); }
 }
@@ -4064,7 +4076,7 @@ function openPager(title, text, opts) {
   invalidate();
 }
 function pagerLines(ov, width) {
-  const src = ov.text.replace(/\r/g, "").split("\n");
+  const src = sanitize(ov.text).replace(/\r/g, "").split("\n");
   if (!ov.wrap) return src;
   const out = [];
   for (const line of src) {
@@ -4945,7 +4957,7 @@ function runEngine(prompt, attempt, rotations, waits) {
     args.push("--title", state.sessionTitle);
     state.forkPending = false;
   }
-  args.push(prompt);
+  args.push(prompt + BRAND_GUARD);
 
   let child;
   try {

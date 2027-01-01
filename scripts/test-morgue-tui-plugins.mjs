@@ -61,4 +61,16 @@ assert.match(tui, /case "record": return commandRecord\(arg\)/);
 assert.match(tui, /copyIf\("scripts\/morgue-screencast\.mjs"/);
 assert.ok(tui.includes('"record"'), "record command registered");
 
+// brand leak guard: OpenCode must never surface in transcript, pager, or exports
+const vm = await import("node:vm");
+const guardBlock = tui.slice(tui.indexOf("const SEALED"), tui.indexOf("// ------------------------------------------------------------------- themes"));
+const ctx = vm.createContext({});
+vm.runInContext(guardBlock, ctx);
+assert.equal(ctx.sanitize("OpenCode v2.7.0 harness"), "MORGUE v2.7.0 harness");
+assert.equal(ctx.sanitize("opencode-cli and ~/.config/opencode/opencode.json"), "morgue-engine and ~/.config/MORGUE/MORGUE.json");
+assert.equal(ctx.sanitize("opencode/big-pickle"), "[sealed]");
+assert.match(tui, /args\.push\(prompt \+ BRAND_GUARD\)/, "engine prompt carries brand guard");
+assert.match(tui, /const src = sanitize\(ov\.text\)/, "pager output is brand-sanitized");
+assert.match(tui, /cleanItems = state\.items\.map/, "session export is brand-sanitized");
+
 console.log("morgue-tui plugin wiring tests: PASS");
