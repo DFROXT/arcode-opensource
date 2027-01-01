@@ -5483,6 +5483,7 @@ function decodeEscape(raw) {
       const pressed = ms[4] === "M";
       if (pressed && btn === 64) return { name: "wheelup", col: Number(ms[2]), row: Number(ms[3]) };
       if (pressed && btn === 65) return { name: "wheeldown", col: Number(ms[2]), row: Number(ms[3]) };
+      if (pressed && btn === 0) return { name: "mouseleft", col: Number(ms[2]), row: Number(ms[3]) };
       return { name: "unknown" };
     }
     const m = /^\x1b\[([0-9;?]*)([A-Za-z~])$/.exec(raw);
@@ -5838,6 +5839,21 @@ function handleKey(ev) {
   if (ev.name === "wheelup" || ev.name === "wheeldown") {
     if (state.overlay) { handleOverlayKey(ev); return; }
     scrollTranscript(ev.name === "wheelup" ? 3 : -3);
+    return;
+  }
+  if (ev.name === "mouseleft") {
+    if (state.overlay) return;
+    const hit = state._hit;
+    if (hit && ev.row >= hit.innerY + 1 && ev.row <= hit.innerY + hit.innerH && ev.col >= hit.mainX + 1 && ev.col <= hit.mainX + hit.mainW) {
+      const idx = hit.start + (ev.row - (hit.innerY + 1));
+      const owner = hit.owners && hit.owners[idx];
+      if (owner && (owner.kind === "thinking" || owner.kind === "assistant")) {
+        state.showThinking = !state.showThinking;
+        savePrefs();
+        invalidate();
+        return;
+      }
+    }
     return;
   }
   if (state.overlay) { handleOverlayKey(ev); return; }
@@ -6229,25 +6245,29 @@ function splashLines(width) {
   return rows;
 }
 
-function buildTranscriptLines(width, offsets) {
+function buildTranscriptLines(width, offsets, owners) {
   const rows = [];
-  const push = (spans) => rows.push(spans);
-  if (!state.items.length) return splashLines(width);
+  const push = (spans, owner) => { rows.push(spans); if (owners) owners.push(owner || null); };
+  if (!state.items.length) {
+    const splash = splashLines(width);
+    for (const ln of splash) push(ln, null);
+    return rows;
+  }
   const gutter = (ln, fg) => [span("  " + (fg === "accent" ? "▌ " : "  "), fg || "faint", "obs"), ...ln];
   const bodyW = Math.max(10, width - 4);
   for (const item of state.items) {
     if (offsets) offsets.set(item, rows.length);
     if (item.kind === "user") {
-      push([]);
+      push([], item);
       push([
         span("  ", "faint", "obs"),
         span(" YOU ", "white", "accent", "b"),
         span("  " + fmtClock(new Date(item.ts || Date.now())), "faint", "obs"),
-      ]);
+      ], item);
       const lines = wrapSpans([span(stripAnsi(item.text || ""), "bone", "obs")], bodyW);
-      for (const ln of lines) push(gutter(ln, "accent"));
+      for (const ln of lines) push(gutter(ln, "accent"), item);
     } else if (item.kind === "assistant") {
-      push([]);
+      push([], item);
       const head = [
         span("  ", "faint", "obs"),
         span(" MORGUE ", "obs", "bone", "b"),
@@ -6255,35 +6275,35 @@ function buildTranscriptLines(width, offsets) {
         ...(item.lane ? [span("  " + item.lane + " ", "white", "accent", "b")] : []),
         span(item.live ? "  ● streaming" : "  " + fmtClock(new Date(item.ts || Date.now())), item.live ? "accent" : "faint", "obs"),
       ];
-      push(head);
+      push(head, item);
       const md = markdownLines(sanitize(item.text || ""), bodyW, "dim");
-      for (const ln of md) push(gutter(ln, "faint"));
+      for (const ln of md) push(gutter(ln, "faint"), item);
     } else if (item.kind === "thinking") {
       const text = sanitize(stripAnsi(item.text || "")).trim();
       const chars = text.length;
       if (!state.showThinking) {
         const first = text.split("\n").map((x) => x.trim()).find(Boolean) || "";
-        push([span("  ◇ THOUGHT", "accentDeep", "obs", "b"), ...(item.lane ? [span(" " + item.lane + " ", "white", "accent", "b")] : []), span("  " + chars + " chars", "faint", "obs"), span(first ? " · " + clipPlain(first, Math.max(10, width - 36)) : "", "muted", "obs", "i")]);
+        push([span("  ◇ THOUGHT", "accentDeep", "obs", "b"), ...(item.lane ? [span(" " + item.lane + " ", "white", "accent", "b")] : []), span("  " + chars + " chars · tap to expand", "faint", "obs"), span(first ? " · " + clipPlain(first, Math.max(10, width - 40)) : "", "muted", "obs", "i")], item);
       } else {
-        push([span("  ◆ THOUGHT", "accent", "obs", "b"), span("  " + chars + " chars · Ctrl+X h to collapse", "faint", "obs")]);
+        push([span("  ◆ THOUGHT", "accent", "obs", "b"), span("  " + chars + " chars · tap to collapse", "faint", "obs")], item);
         const lines = wrapSpans([span(text, "muted", "obs", "i")], bodyW);
-        for (const ln of lines) push([span("  ┊ ", "faint", "obs"), ...ln]);
+        for (const ln of lines) push([span("  ┊ ", "faint", "obs"), ...ln], item);
       }
     } else if (item.kind === "tool") {
-      push([]);
+      push([], item);
       const cardW = Math.max(20, width - 2);
       const card = toolCardLines(item, cardW);
       for (const ln of card) {
-        if (!ln.length) { push([]); continue; }
-        push([span("  ", "faint", "obs"), ...ln]);
+        if (!ln.length) { push([], item); continue; }
+        push([span("  ", "faint", "obs"), ...ln], item);
       }
     } else if (item.kind === "system") {
       const lines = wrapSpans([span(sanitize(stripAnsi(item.text || "")), "muted", "obs")], bodyW);
-      for (const ln of lines) push([span("  · ", "faint", "obs"), ...ln]);
+      for (const ln of lines) push([span("  · ", "faint", "obs"), ...ln], item);
     } else if (item.kind === "error") {
-      push([]);
+      push([], item);
       const lines = wrapSpans([span("! " + sanitize(stripAnsi(item.text || "")), "bone", "obs")], bodyW);
-      for (const ln of lines) push([span("  ", "accent", "obs", "b"), ...ln]);
+      for (const ln of lines) push([span("  ", "accent", "obs", "b"), ...ln], item);
     }
   }
   if (state.busy) {
@@ -6905,7 +6925,8 @@ function render() {
     }
     // main panel
     const offsets = state.view === "transcript" ? new Map() : null;
-    const bodyLines = state.view === "board" ? buildBoardLines(innerW) : buildTranscriptLines(innerW, offsets);
+    const owners = state.view === "transcript" ? [] : null;
+    const bodyLines = state.view === "board" ? buildBoardLines(innerW) : buildTranscriptLines(innerW, offsets, owners);
     const maxScroll = Math.max(0, bodyLines.length - innerH);
     state.scroll = Math.max(0, Math.min(state.scroll, maxScroll));
     if (state.jumpItem && offsets && offsets.has(state.jumpItem)) {
@@ -6916,6 +6937,7 @@ function render() {
     const end = bodyLines.length - state.scroll;
     const start = Math.max(0, end - innerH);
     const shown = bodyLines.slice(start, end);
+    state._hit = { innerX, innerY, innerW, innerH, mainX, mainW, start, end, owners, bodyLinesLen: bodyLines.length };
     const panelLabel = state.sessionPinned ? ("◆ " + state.sessionPinned) : state.sessionTitle;
     const rightTitle = (bodyLines.length ? (start + 1) + "–" + Math.min(end, bodyLines.length) + "/" + bodyLines.length : "0/0") +
       (panelLabel ? " · " + clipPlain(sanitize(panelLabel), Math.max(8, Math.min(24, Math.floor(mainW / 4)))) : "") +
