@@ -563,6 +563,7 @@ const KEYMAP_LINES = [
   ["Alt+Enter / Ctrl+J", "insert newline in composer"],
   ["Esc", "cancel turn / close overlay / clear input"],
   ["Ctrl+C", "close overlay, else arm+exit; double press quits"],
+  ["Ctrl+E", "quit immediately (same as typing exit)"],
   ["Ctrl+D", "exit when composer is empty"],
   ["Ctrl+P", "command palette"],
   ["Ctrl+O", "session picker"],
@@ -2362,6 +2363,7 @@ function submitComposer() {
   state.menuSig = "";
   state.dismissSig = "";
   if (!text) { invalidate(); return; }
+  if (/^exit$/i.test(text)) { shutdown(); return; }
   if (text.startsWith("/") && !text.includes("\n")) {
     if (runCommandLine(text)) { invalidate(); return; }
   }
@@ -3136,6 +3138,7 @@ function handleKey(ev) {
     insertText(ev.text);
     return;
   }
+  if (ev.name === "ctrl+e") { shutdown(); return; }
   if (ev.name === "ctrl+c") {
     if (state.overlay) { state.overlay = null; invalidate(); return; }
     if (Date.now() - state.exitArmed < 1300) { shutdown(); return; }
