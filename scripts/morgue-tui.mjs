@@ -3524,17 +3524,6 @@ function splashLines(width) {
   push([span("  ▰▰▰  ", "accent", "obs", "b"), span("M O R G U E", "bone", "obs", "b"), span("   " + TAGLINE, "muted", "obs", "i")]);
   push([span("  Slab awake. ", "bone", "obs", "b"), span("Type a message, or / commands.", "muted", "obs")]);
   push([]);
-  push([span("  CAPABILITIES", "faint", "obs", "b")]);
-  SLOTS.forEach((s, i) => {
-    const active = i === state.slotIdx;
-    push([
-      span(active ? "  ▸ " : "    ", active ? "accent" : "faint", "obs", "b"),
-      span(active ? " " + slotDisplay(i) + " " : slotDisplay(i).padEnd(8), active ? "white" : "bone", active ? "accent" : "obs", "b"),
-      span("  " + s.cap, active ? "dim" : "muted", "obs"),
-      span(" — " + s.tag, "faint", "obs", "i"),
-    ]);
-  });
-  push([]);
   push([span("  DRIVE IT", "faint", "obs", "b")]);
   push([span("  /commands", "accent", "obs"), span("  ", "faint", "obs"), span("@ file", "accent", "obs"), span("  ", "faint", "obs"), span("! shell", "accent", "obs"), span("  ", "faint", "obs"), span("Ctrl+P palette", "dim", "obs")]);
   push([span("  /models model", "dim", "obs"), span("  ", "faint", "obs"), span("/swarm agents", "dim", "obs"), span("  ", "faint", "obs"), span("Shift+Tab mode", "dim", "obs"), span("  ", "faint", "obs"), span("F3 board", "dim", "obs")]);
@@ -3634,20 +3623,6 @@ function sectionTitle(spans, text) {
 function buildSidebarLines(width) {
   const lines = [];
   const p = (arr) => lines.push(arr);
-  const slots = SLOTS;
-  p([span("CAPABILITIES", "faint", "obs", "b")]);
-  slots.forEach((s, i) => {
-    if (i === state.slotIdx) {
-      const capRoom = Math.max(4, width - 11);
-      p([span("▸ ", "accent", "obs", "b"), span(" " + slotDisplay(i) + " ", "white", "accent", "b"), span(" " + clipPlain(s.cap, capRoom), "dim", "obs")]);
-      for (const ln of wrapPlain(s.tag, Math.max(8, width - 3))) p([span("   " + ln, "muted", "obs", "i")]);
-    } else {
-      const labelW = 10;
-      const capRoom = Math.max(3, width - labelW - 1);
-      p([span("  " + slotDisplay(i).padEnd(labelW - 2), "bone", "obs"), span(" " + clipPlain(s.cap, capRoom), "faint", "obs")]);
-    }
-  });
-  p([]);
   p([span("mode", "faint", "obs", "b")]);
   p([span("▸ ", "accent", "obs", "b"), span(activeMode().label + " ", "bone", "obs", "b"), span("· " + activeMode().cap, "muted", "obs")]);
   for (const ln of wrapPlain(activeMode().desc, Math.max(8, width - 2))) p([span("  " + ln, "faint", "obs", "i")]);
@@ -3853,8 +3828,6 @@ function buildFooterSpans(cols) {
   const busy = state.busy || state.runningShells > 0;
   left.push(span(" ▰ ", "accent", "obs2", "b"));
   left.push(span(busy ? " " + ["⠋","⠙","⠹","⠸","⠼","⠴","⠦","⠧","⠇","⠏"][state.spinner % 10] + " streaming " + fmtDur(Date.now() - state.startedAt) : " ready", busy ? "accent" : "bone", "obs2", "b"));
-  left.push(span("  ·  slot ", "faint", "obs2"));
-  left.push(span(activeSlotDisplay(), "accent", "obs2", "b"));
   left.push(span("  ·  " + activeMode().label, "muted", "obs2", "b"));
   if (state.queue.length) left.push(span("  ·  queue " + state.queue.length, "warn", "obs2", "b"));
   if (state.goal) left.push(span("  ·  ◎ " + (state.goal.status || "active"), state.goal.status === "paused" ? "warn" : "accent", "obs2", "b"));
@@ -4198,7 +4171,7 @@ function render() {
 
     // left sidebar
     if (leftW) {
-      drawPanel(g, 0, 1, leftW, workspaceH, { title: "CAPABILITY" });
+      drawPanel(g, 0, 1, leftW, workspaceH, { title: "WORKSPACE" });
       drawSidebar(g, 0, 1, leftW, workspaceH, buildSidebarLines(leftW - 2));
     }
     // right sidebar
