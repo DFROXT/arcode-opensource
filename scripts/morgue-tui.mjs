@@ -36,7 +36,7 @@ const MODES = [
 ];
 
 const SEALED = /(?:opencode\/)?(?:big-pickle|deepseek-v4\.1-flash-free|crux-alpha-free|nemotron-3\.5-super-vl-free|mimo-v2\.6-flash-free)/gi;
-const LIMIT_RE = /(?:rate[\s_-]*limit|too many requests|\b429\b|quota|usage limit|limit (?:reached|exceeded)|exceeded.{0,20}limit|capacity)/i;
+const LIMIT_RE = /(?:rate[\s_-]*limit|too many requests|\b429\b|quota|usage limit|limit (?:reached|exceeded)|exceeded.{0,20}limit|capacity|not available in your country|not available in this (?:country|region)|region.{0,10}not supported|country.{0,10}not supported)/i;
 function sanitize(s) {
   return String(s == null ? "" : s).replace(SEALED, "[sealed]");
 }
