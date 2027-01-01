@@ -103,8 +103,11 @@ export async function build(opts = {}) {
   const fit = fitVoice(ttsRes.file, voice, DUR - 1.2);
   if (fit.error) return { ok: false, error: "voice fit failed: " + fit.error };
 
-  // 3. animated frames -> video-only mp4
-  r = sh("python3", [PY, "video", video], { timeout: 600000 });
+  // 3. animated frames -> video-only mp4 (optional custom title/tagline)
+  const vArgs = [PY, "video", video];
+  if (o.title) vArgs.push("--title=" + String(o.title));
+  if (o.tagline) vArgs.push("--tagline=" + String(o.tagline));
+  r = sh("python3", vArgs, { timeout: 600000 });
   if (!r.ok) return { ok: false, error: "render failed: " + r.out.slice(-400) };
 
   // 4. mix: voice (padded full length so sidechain never EOFs) + ducked music + SFX
@@ -138,6 +141,8 @@ export async function build(opts = {}) {
     sfxTypes: [...new Set(ev.map((e) => e[1]))],
     music: path.basename(music),
     scenes: 6,
+    title: o.title || "MORGUE",
+    tagline: o.tagline || "WHERE DEAD CODE WAKES UP",
   };
 }
 

@@ -17,6 +17,7 @@ import * as ADV from "./morgue-advanced.mjs";
 import * as PL from "./morgue-plugins.mjs";
 import * as SC from "./morgue-screencast.mjs";
 import * as EG from "./morgue-egress.mjs";
+import * as ST from "./morgue-studio.mjs";
 
 const ESC = "\x1b[";
 const RESET = ESC + "0m";
@@ -576,6 +577,7 @@ const COMMANDS = [
   { name: "compare",     args: "<prompt>",      desc: "Compare model outputs" },
   { name: "cost",        args: "",              desc: "Token and cost breakdown" },
   { name: "record",       args: "[start|stop|reel|send|status|list]", desc: "Screen record + Telegram video" },
+  { name: "studio",       args: "[style|explain|cine|send|list|status]", desc: "Cinema Studio — animated explainer + cinematic edit" },
   { name: "export-session", args: "",           desc: "Export complete session" },
   { name: "repair",      args: "",              desc: "Repair MORGUE installation" },
   { name: "migrate",     args: "",              desc: "Migrate configuration" },
@@ -723,6 +725,7 @@ function executeCommand(name, arg) {
     case "compare": return commandCompare(arg);
     case "cost": return commandCost();
     case "record": return commandRecord(arg);
+    case "studio": return commandStudio(arg);
     case "export-session": return exportSessionFull();
     case "repair": return commandRepair();
     case "migrate": return commandMigrate();
@@ -1321,6 +1324,79 @@ function commandRecord(arg) {
     "/record start · /record stop · /record send · /record reel · /record type · /record list",
   ].filter((l) => l !== "").join("\n");
   openPager("RECORD", lines);
+}
+
+// ------------------------------------------------------- cinema studio ---
+function commandStudio(arg) {
+  const raw = String(arg || "").trim();
+  const [subRaw, ...rest] = raw.split(/\s+/);
+  const sub = (subRaw || "style").toLowerCase();
+  const restStr = rest.join(" ").trim();
+  if (!sub || sub === "style" || sub === "help" || sub === "open") {
+    return openPager("CINEMA STUDIO", ST.styleCard());
+  }
+  if (sub === "list" || sub === "renders") {
+    const files = ST.list();
+    return openPager("STUDIO RENDERS", files.length
+      ? files.map((r) => (r.name + "").padEnd(44) + (r.size / 1024 / 1024).toFixed(1) + " MB  " + (r.seconds || 0).toFixed(1) + "s  " + new Date(r.mtime).toLocaleString()).join("\n")
+      : "no studio renders yet — /studio explain or /studio cine <video>");
+  }
+  if (sub === "status") {
+    const st = ST.status();
+    const c = st.checks;
+    return openPager("STUDIO STATUS", [
+      "CINEMA STUDIO STATUS",
+      "",
+      "style       " + st.style,
+      "ffmpeg      " + (c.ffmpeg ? "ok" : "missing"),
+      "python      " + (c.python_pil_numpy ? "PIL + numpy ok" : "missing — pip install pillow numpy"),
+      "tts key     " + (c.gemini_tts_key ? "ok" : "missing"),
+      "music       " + c.music_tracks + " tracks",
+      "sfx         " + c.sfx_samples + " samples",
+      "renders     " + c.studio_renders,
+      "dir         " + st.dir,
+    ].join("\n"));
+  }
+  if (sub === "send" || sub === "upload") {
+    const file = restStr || "";
+    note("studio: uploading to Telegram…");
+    ST.send(file || undefined)
+      .then((r) => { if (!r.ok) return plErr("studio send: " + r.error); plOk("sent to Telegram → message_id " + r.message_id + " · " + path.basename(r.file)); invalidate(); })
+      .catch((e) => { plErr("studio send failed: " + e.message); invalidate(); });
+    return;
+  }
+  if (sub === "explain" || sub === "reel") {
+    const parsed = ST.parseFlags(restStr);
+    const opts = { ...parsed.opts };
+    if (parsed.text) opts.voiceText = parsed.text;
+    if (opts["voice-text"]) { opts.voiceText = opts["voice-text"]; delete opts["voice-text"]; }
+    note("studio: rendering animated explainer… (30s, ~2.5 min)");
+    ST.explain(opts)
+      .then((r) => {
+        if (!r.ok) return plErr("studio explain: " + (r.error || "failed"));
+        plOk("explainer ready — " + (r.size / 1024 / 1024).toFixed(1) + " MB · " + r.seconds + "s → " + r.file + " · /studio send");
+        invalidate();
+      })
+      .catch((e) => { plErr("studio explain failed: " + e.message); invalidate(); });
+    return;
+  }
+  if (sub === "cine" || sub === "edit") {
+    const parsed = ST.parseFlags(restStr);
+    const input = parsed.text || parsed.opts.input || "";
+    if (!input) return plErr("usage: /studio cine <video> [--title=..] [--tagline=..] [--voice=..] [--voice-text=..]");
+    const opts = { ...parsed.opts, input };
+    if (opts["voice-text"]) { opts.voiceText = opts["voice-text"]; delete opts["voice-text"]; }
+    note("studio: cinematic edit rendering…");
+    ST.cine(opts)
+      .then((r) => {
+        if (!r.ok) return plErr("studio cine: " + (r.error || "failed"));
+        plOk("cinematic edit ready — " + (r.size / 1024 / 1024).toFixed(1) + " MB · " + r.seconds + "s → " + r.file + " · /studio send");
+        invalidate();
+      })
+      .catch((e) => { plErr("studio cine failed: " + e.message); invalidate(); });
+    return;
+  }
+  return plErr("unknown studio sub — /studio style | explain [text] | cine <video> | send | list | status");
 }
 
 // ---------------------------------------------------- plugin ecosystem ---
@@ -2927,6 +3003,7 @@ function updateMorgue() {
   copyIf("scripts/morgue-plugins.mjs", path.join(appDir, "morgue-plugins.mjs"));
   copyIf("scripts/morgue-screencast.mjs", path.join(appDir, "morgue-screencast.mjs"));
   copyIf("scripts/morgue-egress.mjs", path.join(appDir, "morgue-egress.mjs"));
+  copyIf("scripts/morgue-studio.mjs", path.join(appDir, "morgue-studio.mjs"));
   copyIf("packaging/egress-bridge.mjs", path.join(appDir, "desktop-pkg", "resources", "egress-bridge.mjs"));
   try {
     const prompt = path.join(src, "a.md");

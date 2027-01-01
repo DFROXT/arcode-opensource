@@ -30,6 +30,14 @@ FBO = "/usr/share/fonts/truetype/lato/Lato-Bold.ttf"
 FR = "/usr/share/fonts/truetype/lato/Lato-Regular.ttf"
 FM = "/usr/share/fonts/truetype/lato/Lato-Medium.ttf"
 
+TITLE = "MORGUE"
+TAGLINE = "WHERE DEAD CODE WAKES UP"
+
+def title_size(text, base=158):
+    if len(text) <= 6:
+        return base
+    return max(72, int(base * 6 / len(text)))
+
 _fonts = {}
 def F(path, size):
     k = (path, size)
@@ -192,8 +200,8 @@ def schedule():
 def scene1(d, t):
     # intro: letter drop + underline sweep
     t0 = 0.12
-    letters = "MORGUE"
-    f = F(FB, 158)
+    letters = TITLE
+    f = F(FB, title_size(TITLE, 158))
     spacing = 10
     widths = [f.getlength(ch) for ch in letters]
     total = sum(widths) + spacing * (len(letters) - 1)
@@ -226,7 +234,7 @@ def scene1(d, t):
     # tagline tracking in
     p = clamp((t - 1.25) / 0.7)
     if p > 0:
-        text_track(d, W / 2, 512, "WHERE DEAD CODE WAKES UP", F(FBO, 27), BONE, 4 + 10 * eo(p), 255 * p)
+        text_track(d, W / 2, 512, TAGLINE, F(FBO, 27), BONE, 4 + 10 * eo(p), 255 * p)
     # scanline
     sy = int((t / 4.6) * H)
     d.rectangle([0, sy, W, sy + 2], fill=rgba(BONE, 18))
@@ -516,8 +524,8 @@ def scene6(d, t):
         return
     e = eob(p)
     # wordmark scale in
-    big = F(FB, 146)
-    txt = "MORGUE"
+    big = F(FB, title_size(TITLE, 146))
+    txt = TITLE
     total = sum(big.getlength(c) for c in txt) + 8 * (len(txt) - 1)
     for k, a in enumerate((30, 18, 10)):
         rr_w = (total + 140 + k * 40) * e
@@ -540,7 +548,7 @@ def scene6(d, t):
     # tagline
     pt = clamp((t - 1.05) / 0.5)
     if pt > 0:
-        text_track(d, W / 2, 384, "WHERE DEAD CODE WAKES UP", F(FBO, 27), BONE, 4 + 8 * eo(pt), 255 * pt)
+        text_track(d, W / 2, 384, TAGLINE, F(FBO, 27), BONE, 4 + 8 * eo(pt), 255 * pt)
     # chips
     chips = [("/help · 25+ commands", 1.55), ("plugins · mcp · skills", 1.85), ("swarm · record · egress", 2.15)]
     total_w = 0
@@ -565,7 +573,7 @@ def scene6(d, t):
     if pf > 0:
         blink = 1.0 if int(t * 2.4) % 2 == 0 else 0.25
         d.rectangle([W / 2 - 8, 574, W / 2 + 8, 600], fill=rgba(BLOOD, 230 * pf * blink))
-        text_track(d, W / 2, 642, "DFROXT  ·  MORGUE  ·  v2.1.0", F(FM, 16), DIM, 4, 200 * pf)
+        text_track(d, W / 2, 642, f"DFROXT  ·  {TITLE}  ·  v2.1.0", F(FM, 16), DIM, 4, 200 * pf)
 
 # ------------------------------------------------------------- render -----
 SCENES = [(0.0, 4.6, scene1), (4.6, 9.8, scene2), (9.8, 15.0, scene3),
@@ -592,7 +600,13 @@ def render_frame(t):
         d.rectangle([0, 0, W, H], fill=(0, 0, 0, a))
     return img.convert("RGB")
 
-def mode_video(out):
+def mode_video(out, flags=None):
+    global TITLE, TAGLINE
+    flags = flags or {}
+    if flags.get("title"):
+        TITLE = flags["title"]
+    if flags.get("tagline"):
+        TAGLINE = flags["tagline"]
     os.makedirs(os.path.dirname(out), exist_ok=True)
     ff = subprocess.Popen([
         "ffmpeg", "-y", "-v", "error",
@@ -732,14 +746,22 @@ def mode_sfx(out_dir):
     write_wav(mix_path, buf)
     print(json.dumps({"ok": True, "events": len(ev), "types": names, "mix": mix_path, "seconds": DUR}))
 
+def parse_flags(argv):
+    flags = {}
+    for a in argv:
+        if a.startswith("--") and "=" in a:
+            k, v = a[2:].split("=", 1)
+            flags[k] = v
+    return flags
+
 if __name__ == "__main__":
     cmd = sys.argv[1] if len(sys.argv) > 1 else ""
     if cmd == "video":
-        mode_video(sys.argv[2])
+        mode_video(sys.argv[2], parse_flags(sys.argv[3:]))
     elif cmd == "sfx":
         mode_sfx(sys.argv[2])
     elif cmd == "schedule":
         print(json.dumps(schedule()))
     else:
-        print("usage: explainer-render.py video <out.mp4> | sfx <dir> | schedule")
+        print("usage: explainer-render.py video <out.mp4> [--title=..] [--tagline=..] | sfx <dir> | schedule")
         sys.exit(2)

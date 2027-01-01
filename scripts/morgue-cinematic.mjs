@@ -38,6 +38,9 @@ function dur(file) {
   return parseFloat(r.out.trim()) || 0;
 }
 function pick(...cands) { for (const c of cands) if (fs.existsSync(c)) return c; return ""; }
+function escText(t) {
+  return String(t == null ? "" : t).replace(/\r?\n/g, " ").replace(/'/g, "’").replace(/\\/g, "\\\\").replace(/:/g, "\\:").replace(/%/g, "\\%");
+}
 
 // capture-relative submit times for every command
 export function submitTimes() {
@@ -52,8 +55,15 @@ export function submitTimes() {
 
 export function editCinematic(opts) {
   const o = opts || {};
-  const live = o.live || pick(...fs.readdirSync(DIR).filter((f) => /^live-\d+\.mp4$/.test(f)).sort().reverse().map((f) => path.join(DIR, f)));
-  if (!live) return { ok: false, error: "no live capture — run morgue-demo.mjs record first" };
+  const custom = !!o.input;
+  const live = o.input || o.live || pick(...fs.readdirSync(DIR).filter((f) => /^live-\d+\.mp4$/.test(f)).sort().reverse().map((f) => path.join(DIR, f)));
+  if (!live || !fs.existsSync(live)) return { ok: false, error: "no input video — pass opts.input or run morgue-demo.mjs record first" };
+  const title = o.title || "MORGUE";
+  const kicker = o.kicker || "ULTIMATE AI CLI";
+  const sub = o.sub || (custom ? "cinematic edit · " + path.basename(live) : "cinematic demo · live terminal capture");
+  const outroTitle = o.outroTitle || "BUILT · TESTED · PUSHED";
+  const outroSub = o.outroSub || "56 commands · plugins · router · recovery";
+  const outroTag = o.tagline || "absolute ofx";
   const voice = o.voice || pick(path.join(DIR, "voiceover-long.wav"), path.join(DIR, "voiceover.wav"));
   const music = o.music || pick(path.join(SFX, "music-13.mp3"), ...fs.readdirSync(SFX).filter((f) => /^music-\d+\.mp3$/.test(f)).map((f) => path.join(SFX, f)));
   const click = o.click || pick(path.join(SFX, "1109-preview.mp3"), path.join(SFX, "1111-preview.mp3"), path.join(SFX, "2579-preview.mp3"));
@@ -64,12 +74,12 @@ export function editCinematic(opts) {
   const W = 1280, H = 720;
 
   // ---- cards -------------------------------------------------------------
-  const intro = path.join(DIR, "cine-intro.mp4");
-  const outro = path.join(DIR, "cine-outro.mp4");
+  const intro = path.join(DIR, custom ? "cine-intro-studio.mp4" : "cine-intro.mp4");
+  const outro = path.join(DIR, custom ? "cine-outro-studio.mp4" : "cine-outro.mp4");
   const introVf = [
-    `drawtext=fontfile='${FONT}':text='MORGUE':fontcolor=${BLOOD}:fontsize=110:x=(w-text_w)/2:y=250:enable='gte(t,0.3)'`,
-    `drawtext=fontfile='${FONT}':text='ULTIMATE AI CLI':fontcolor=0xe8e6e3:fontsize=40:x=(w-text_w)/2:y=400:enable='gte(t,1.1)'`,
-    `drawtext=fontfile='${FONT_B}':text='cinematic demo · live terminal capture':fontcolor=0x8a8a8a:fontsize=24:x=(w-text_w)/2:y=465:enable='gte(t,1.9)'`,
+    `drawtext=fontfile='${FONT}':text='${escText(title)}':fontcolor=${BLOOD}:fontsize=110:x=(w-text_w)/2:y=250:enable='gte(t,0.3)'`,
+    `drawtext=fontfile='${FONT}':text='${escText(kicker)}':fontcolor=0xe8e6e3:fontsize=40:x=(w-text_w)/2:y=400:enable='gte(t,1.1)'`,
+    `drawtext=fontfile='${FONT_B}':text='${escText(sub)}':fontcolor=0x8a8a8a:fontsize=24:x=(w-text_w)/2:y=465:enable='gte(t,1.9)'`,
     `drawbox=x=0:y=0:w=iw:h=6:color=${BLOOD}:t=fill:enable='gte(t,0)'`,
     `drawbox=x=0:y=ih-6:w=iw:h=6:color=${BLOOD}:t=fill:enable='gte(t,0)'`,
     `drawbox=x='(w-2)*(t/4.4)':y=6:w='4+2*(t/4.4)':h=6:color=0xe8e6e3:t=fill:enable='lt(t,4.4)'`,
@@ -79,9 +89,9 @@ export function editCinematic(opts) {
   if (!r.ok) return { ok: false, error: "intro: " + r.out.slice(-400) };
 
   const outroVf = [
-    `drawtext=fontfile='${FONT}':text='BUILT · TESTED · PUSHED':fontcolor=${BLOOD}:fontsize=54:x=(w-text_w)/2:y=290:enable='gte(t,0.4)'`,
-    `drawtext=fontfile='${FONT_B}':text='56 commands · plugins · router · recovery':fontcolor=0xe8e6e3:fontsize=26:x=(w-text_w)/2:y=385:enable='gte(t,1.2)'`,
-    `drawtext=fontfile='${FONT}':text='absolute ofx':fontcolor=0x8a8a8a:fontsize=32:x=(w-text_w)/2:y=455:enable='gte(t,2.0)'`,
+    `drawtext=fontfile='${FONT}':text='${escText(outroTitle)}':fontcolor=${BLOOD}:fontsize=54:x=(w-text_w)/2:y=290:enable='gte(t,0.4)'`,
+    `drawtext=fontfile='${FONT_B}':text='${escText(outroSub)}':fontcolor=0xe8e6e3:fontsize=26:x=(w-text_w)/2:y=385:enable='gte(t,1.2)'`,
+    `drawtext=fontfile='${FONT}':text='${escText(outroTag)}':fontcolor=0x8a8a8a:fontsize=32:x=(w-text_w)/2:y=455:enable='gte(t,2.0)'`,
     `drawbox=x=0:y=0:w=iw:h=6:color=${BLOOD}:t=fill`,
     `drawbox=x=0:y=ih-6:w=iw:h=6:color=${BLOOD}:t=fill`,
   ].join(",");
@@ -97,7 +107,8 @@ export function editCinematic(opts) {
   const total = +(dIntro - 0.6 + dLive - 0.6 + dOutro).toFixed(2);
 
   // ---- click ripples (final-timeline coords) -----------------------------
-  const clicks = submitTimes().map((t) => +(X1 + t).toFixed(2)).filter((t) => t < off2);
+  // click ripples only apply to the MORGUE TUI live capture (input box coords)
+  const clicks = (custom || o.clicks === false) ? [] : submitTimes().map((t) => +(X1 + t).toFixed(2)).filter((t) => t < off2);
   const ripple = [];
   const CX = 625, CY = 667; // input box center in the capture
   const stages = [[44, 1.0, 0.0, 0.10], [92, 0.7, 0.10, 0.22], [150, 0.35, 0.22, 0.38]];
@@ -168,7 +179,7 @@ export function editCinematic(opts) {
     "-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-pix_fmt", "yuv420p",
     "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", "-shortest", out]);
   if (!r.ok) return { ok: false, error: "cinematic mix: " + r.out.slice(-800) };
-  return { ok: true, file: out, size: fs.statSync(out).size, seconds: dur(out), clicks: clicks.length, voice: !!voice, music: path.basename(music || ""), grain: true, zoom: true };
+  return { ok: true, file: out, size: fs.statSync(out).size, seconds: dur(out), clicks: clicks.length, voice: !!voice, music: path.basename(music || ""), grain: true, zoom: true, title, tagline: outroTag };
 }
 
 const isMain = process.argv[1] && path.resolve(process.argv[1]) === path.resolve(new URL(import.meta.url).pathname);

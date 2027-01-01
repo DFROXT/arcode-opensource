@@ -31,7 +31,8 @@
     "test:screencast": "node scripts/test-morgue-screencast.mjs",
     "test:cinematic": "node scripts/test-morgue-cinematic.mjs",
     "test:egress": "node scripts/test-morgue-egress.mjs",
-    "test:explainer": "node scripts/test-morgue-explainer.mjs"
+    "test:explainer": "node scripts/test-morgue-explainer.mjs",
+    "test:studio": "node scripts/test-morgue-studio.mjs"
   },
   "engines": {
     "node": ">=22"
