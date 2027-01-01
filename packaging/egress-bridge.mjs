@@ -339,11 +339,9 @@ const TRACE_TIMEOUT_MS = 8000
 const STATE_SAVE_DEBOUNCE_MS = 250
 const MAX_HISTORY = 40
 const MAX_BURNT = 200
-const USAGE_LEDGER_ENTRY = 'arcode-usage.json'
 const ABLITERATED_ENTRY = 'arcode-abliterated.json'
 const ABLITERATED_MAX_CHARS = 1000000
-const USAGE_SAVE_DEBOUNCE_MS = 500
-const MAX_USAGE_RECENT = 50
+const SAVE_DEBOUNCE_MS = 500
 const MAX_SKILL_RESPONSE_BYTES = 64 * 1024 * 1024
 const MAX_EGRESS_REQUEST_BYTES = 1024 * 1024
 const MAX_ENGINE_REQUEST_BYTES = 32 * 1024 * 1024
@@ -389,47 +387,7 @@ function defaultConfig() {
     activeProxyIndex: 0,
     autoHarvest: false,
     harvestSources: [],
-    usage: defaultUsageConfig(),
   }
-}
-
-// --- usage limits ---------------------------------------------------------
-//
-// The bridge sees every prompt the renderer sends to the engine, so it keeps
-// a local ledger next to arcode-egress.json and refuses prompts once a limit
-// is hit. Limits of 0 mean unlimited. Days roll over at resetHour local time.
-
-function defaultUsageConfig() {
-  return {
-    enabled: true,
-    dailyRequestLimit: 0,
-    dailyTokenLimit: 0,
-    perSessionLimit: 0,
-    resetHour: 0,
-    warnRatio: 0.8,
-  }
-}
-
-function normalizeUsageConfig(raw) {
-  const base = { ...defaultUsageConfig(), ...(raw && typeof raw === 'object' ? raw : {}) }
-  const count = (v) => {
-    const n = Number(v)
-    return Number.isFinite(n) && n > 0 ? Math.floor(n) : 0
-  }
-  const hour = Number(base.resetHour)
-  const ratio = Number(base.warnRatio)
-  return {
-    enabled: base.enabled !== false,
-    dailyRequestLimit: count(base.dailyRequestLimit),
-    dailyTokenLimit: count(base.dailyTokenLimit),
-    perSessionLimit: count(base.perSessionLimit),
-    resetHour: Number.isFinite(hour) ? Math.max(0, Math.min(23, Math.floor(hour))) : 0,
-    warnRatio: Number.isFinite(ratio) && ratio > 0 && ratio <= 1 ? ratio : 0.8,
-  }
-}
-
-function usageLedgerPath(serviceFile) {
-  return path.join(path.dirname(serviceFile ?? path.join(os.homedir(), '.local', 'state', 'opencode', 'service.json')), USAGE_LEDGER_ENTRY)
 }
 
 function abliteratedPath(serviceFile) {
@@ -442,106 +400,6 @@ function normalizeAbliterated(raw) {
     enabled: raw?.enabled === true,
     content: content.length > ABLITERATED_MAX_CHARS ? content.slice(0, ABLITERATED_MAX_CHARS) : content,
   }
-}
-
-function usageDayKey(now, resetHour) {
-  const hour = Number.isFinite(Number(resetHour)) ? Math.max(0, Math.min(23, Math.floor(Number(resetHour)))) : 0
-  const d = new Date(now - hour * 3600000)
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
-}
-
-function defaultLedger(day) {
-  return { day, requests: 0, tokens: 0, blocked: 0, sessions: {}, recent: [] }
-}
-
-function normalizeLedger(raw, day) {
-  const ledger = defaultLedger(day)
-  if (!raw || typeof raw !== 'object' || raw.day !== day) return ledger
-  ledger.requests = Math.max(0, Math.floor(Number(raw.requests) || 0))
-  ledger.tokens = Math.max(0, Math.floor(Number(raw.tokens) || 0))
-  ledger.blocked = Math.max(0, Math.floor(Number(raw.blocked) || 0))
-  if (raw.sessions && typeof raw.sessions === 'object') {
-    for (const [id, value] of Object.entries(raw.sessions)) {
-      if (!value || typeof value !== 'object') continue
-      ledger.sessions[id] = {
-        requests: Math.max(0, Math.floor(Number(value.requests) || 0)),
-        tokens: Math.max(0, Math.floor(Number(value.tokens) || 0)),
-      }
-    }
-  }
-  if (Array.isArray(raw.recent)) ledger.recent = raw.recent.slice(0, MAX_USAGE_RECENT)
-  return ledger
-}
-
-function estimateTokens(text) {
-  return Math.max(1, Math.ceil(String(text ?? '').length / 4))
-}
-
-function promptUsageInfo(pathname, bodyBuffer) {
-  const parsed = parseBody(bodyBuffer)
-  const prompt = parsed.prompt && typeof parsed.prompt === 'object' ? parsed.prompt : parsed
-  const text = typeof prompt.text === 'string' ? prompt.text : ''
-  const match = /^\/api\/session\/([^/]+)\/prompt$/.exec(pathname)
-  let session = match ? decodeURIComponent(match[1]) : null
-  if (!session) session = typeof parsed.sessionID === 'string' ? parsed.sessionID : 'default'
-  const rawModel = parsed.model ?? prompt.model ?? parsed.modelID
-  let model = 'unknown'
-  if (typeof rawModel === 'string') model = rawModel
-  else if (rawModel && typeof rawModel === 'object') model = String(rawModel.modelID ?? rawModel.id ?? rawModel.name ?? JSON.stringify(rawModel))
-  return { session, model, tokens: estimateTokens(text), textChars: text.length }
-}
-
-function usageStatus(config, ledger, session, addTokens = 0) {
-  const limits = normalizeUsageConfig(config.usage)
-  const sessionUsage = session ? (ledger.sessions[session] ?? { requests: 0, tokens: 0 }) : null
-  let limit = null
-  if (limits.enabled) {
-    if (limits.dailyRequestLimit > 0 && ledger.requests >= limits.dailyRequestLimit) limit = 'daily-requests'
-    else if (limits.dailyTokenLimit > 0 && (addTokens > 0 ? ledger.tokens + addTokens > limits.dailyTokenLimit : ledger.tokens >= limits.dailyTokenLimit)) limit = 'daily-tokens'
-    else if (limits.perSessionLimit > 0 && sessionUsage && sessionUsage.requests >= limits.perSessionLimit) limit = 'session-requests'
-  }
-  return { blocked: limit !== null, limit, limits, session: sessionUsage }
-}
-
-function usageSummary(config, ledger) {
-  const limits = normalizeUsageConfig(config.usage)
-  const ratios = []
-  if (limits.dailyRequestLimit > 0) ratios.push(ledger.requests / limits.dailyRequestLimit)
-  if (limits.dailyTokenLimit > 0) ratios.push(ledger.tokens / limits.dailyTokenLimit)
-  const ratio = ratios.length ? Math.max(...ratios) : 0
-  return {
-    enabled: limits.enabled,
-    day: ledger.day,
-    requests: ledger.requests,
-    tokens: ledger.tokens,
-    blocked: ledger.blocked,
-    limits,
-    remaining: {
-      requests: limits.dailyRequestLimit > 0 ? Math.max(0, limits.dailyRequestLimit - ledger.requests) : null,
-      tokens: limits.dailyTokenLimit > 0 ? Math.max(0, limits.dailyTokenLimit - ledger.tokens) : null,
-    },
-    ratio: Math.round(ratio * 1000) / 1000,
-    warn: limits.enabled && ratio >= limits.warnRatio && ratio < 1,
-    exceeded: limits.enabled && ratio >= 1,
-    sessions: ledger.sessions,
-    recent: ledger.recent,
-  }
-}
-
-function recordUsage(ledger, info, outcome) {
-  const entry = { ts: Date.now(), session: info.session, model: info.model, tokens: info.tokens, chars: info.textChars ?? 0, outcome }
-  if (outcome === 'allowed') {
-    ledger.requests += 1
-    ledger.tokens += info.tokens
-    const session = ledger.sessions[info.session] ?? { requests: 0, tokens: 0 }
-    session.requests += 1
-    session.tokens += info.tokens
-    ledger.sessions[info.session] = session
-  } else if (outcome === 'blocked') {
-    ledger.blocked += 1
-  }
-  ledger.recent = [entry, ...ledger.recent].slice(0, MAX_USAGE_RECENT)
-  return entry
 }
 
 function defaultState() {
@@ -1710,8 +1568,8 @@ function recordRotation(state, config, result, method, fromIp) {
 function ensureBridgeRoutes(req) {
   const url = new URL(req.url, 'http://127.0.0.1')
   const pathname = url.pathname
-  if (/^\/_(arcodeapp|olliecode)\/(?:egress|usage|abliterated|freebuff|qoder|reset-limits)(?:\/|$)/.test(pathname)) {
-    return pathname.replace(/^\/_(?:arcodeapp|olliecode)(?=\/(?:egress|usage|abliterated|freebuff|qoder|reset-limits))/, '')
+  if (/^\/_(arcodeapp|olliecode)\/(?:egress|abliterated|freebuff|qoder|reset-limits)(?:\/|$)/.test(pathname)) {
+    return pathname.replace(/^\/_(?:arcodeapp|olliecode)(?=\/(?:egress|abliterated|freebuff|qoder|reset-limits))/, '')
   }
   if (/^\/egress(?:\/|$)/.test(pathname)) {
     return pathname
@@ -1719,77 +1577,6 @@ function ensureBridgeRoutes(req) {
   return null
 }
 
-// Prompt routes that consume model quota. Only POST counts; GET/HEAD reads of
-// session state pass through untouched.
-function isPromptDispatch(method, pathname) {
-  return String(method).toUpperCase() === 'POST' && /^\/api\/session\/[^/]+\/prompt$/.test(pathname)
-}
-
-// Standalone upstream mode talks to provider APIs directly instead of the
-// engine's /api/session route, so the metered calls are the completion POSTs
-// themselves (OpenAI/OpenRouter chat+responses, Anthropic messages, Gemini
-// generate). The same ledger and 429 gate apply to them.
-const MAX_UPSTREAM_BODY = 16 * 1024 * 1024
-
-function isUpstreamPromptDispatch(method, pathname) {
-  if (String(method).toUpperCase() !== 'POST') return false
-  return /(?:^|\/)(?:chat\/completions|completions|responses|messages)$/.test(pathname)
-    || /:streamGenerateContent$/.test(pathname)
-    || /:generateContent$/.test(pathname)
-}
-
-function readUpstreamPrompt(req, onBody, onTooLarge) {
-  const chunks = []
-  let size = 0
-  let overflow = false
-  req.on('data', (chunk) => {
-    size += chunk.length
-    if (size > MAX_UPSTREAM_BODY) {
-      overflow = true
-      return
-    }
-    chunks.push(chunk)
-  })
-  req.on('end', () => {
-    if (overflow) {
-      onTooLarge()
-      return
-    }
-    onBody(chunks.length ? Buffer.concat(chunks) : Buffer.alloc(0))
-  })
-}
-
-function collectPromptText(value, depth = 0) {
-  if (depth > 6 || value == null) return ''
-  if (typeof value === 'string') return value
-  if (Array.isArray(value)) return value.map((item) => collectPromptText(item, depth + 1)).join(' ')
-  if (typeof value !== 'object') return ''
-  if (typeof value.text === 'string') return value.text
-  if (typeof value.content === 'string') return value.content
-  if (value.parts !== undefined) return collectPromptText(value.parts, depth + 1)
-  return ''
-}
-
-function upstreamPromptInfo(headers, bodyBuffer) {
-  const parsed = parseBody(bodyBuffer)
-  const headerSession = headers?.['x-arcode-session'] ?? headers?.['x-session-id']
-  let session = typeof headerSession === 'string' ? headerSession.trim() : ''
-  if (!session && parsed && typeof parsed === 'object') {
-    const candidate = parsed.session_id ?? parsed.sessionId ?? parsed.conversation_id ?? parsed.conversationId
-      ?? parsed.metadata?.session_id ?? parsed.metadata?.sessionId
-    if (typeof candidate === 'string' && candidate.trim()) session = candidate.trim()
-  }
-  if (!session) session = 'upstream'
-  const model = typeof parsed?.model === 'string' ? parsed.model : 'unknown'
-  const text = [
-    collectPromptText(parsed?.messages),
-    collectPromptText(parsed?.input),
-    collectPromptText(parsed?.system),
-    collectPromptText(parsed?.prompt),
-    collectPromptText(parsed?.contents),
-  ].join(' ').trim()
-  return { session, model, tokens: estimateTokens(text), textChars: text.length }
-}
 function timingSafeMatch(a, b) {
   const bufA = Buffer.from(String(a ?? ''), 'utf8')
   const bufB = Buffer.from(String(b ?? ''), 'utf8')
@@ -3636,21 +3423,11 @@ export async function main(argv = process.argv.slice(2)) {
     saved = JSON.parse(await fsp.readFile(file, 'utf8'))
   } catch {}
   const config = { ...defaultConfig(), ...(saved.config ?? {}) }
-  config.usage = normalizeUsageConfig(config.usage)
   const state = { ...defaultState(), ...(saved.state ?? {}) }
   state.rotating = false
   let writeTimer = null
   const writeNow = () => fsp.writeFile(file, JSON.stringify({ config, state }, null, 2), 'utf8').catch(() => {})
 
-  // Usage ledger: separate file so resetting it never touches egress config,
-  // and a day roll at resetHour starts a fresh counter automatically.
-  const usageFile = usageLedgerPath(stateFile)
-  let usageLedger
-  try {
-    usageLedger = normalizeLedger(JSON.parse(await fsp.readFile(usageFile, 'utf8')), usageDayKey(Date.now(), config.usage.resetHour))
-  } catch {
-    usageLedger = defaultLedger(usageDayKey(Date.now(), config.usage.resetHour))
-  }
   // Auto JB state (abliterated mode) lives beside the egress config so the
   // Linux bridge can answer the fork-only /_arcodeapp/abliterated routes and
   // inject the configured instructions into translated prompts.
@@ -3666,32 +3443,11 @@ export async function main(argv = process.argv.slice(2)) {
     abliteratedTimer = setTimeout(() => {
       abliteratedTimer = null
       abliteratedWriteNow()
-    }, USAGE_SAVE_DEBOUNCE_MS)
+    }, SAVE_DEBOUNCE_MS)
   }
   const flushAbliterated = async () => {
     if (abliteratedTimer) { clearTimeout(abliteratedTimer); abliteratedTimer = null }
     await abliteratedWriteNow()
-  }
-  let usageTimer = null
-  const usageWriteNow = () => fsp.writeFile(usageFile, JSON.stringify(usageLedger, null, 2), 'utf8').catch(() => {})
-  const persistUsage = () => {
-    if (usageTimer) clearTimeout(usageTimer)
-    usageTimer = setTimeout(() => {
-      usageTimer = null
-      usageWriteNow()
-    }, USAGE_SAVE_DEBOUNCE_MS)
-  }
-  const flushUsage = async () => {
-    if (usageTimer) { clearTimeout(usageTimer); usageTimer = null }
-    await usageWriteNow()
-  }
-  const rollUsageDay = () => {
-    const day = usageDayKey(Date.now(), config.usage.resetHour)
-    if (usageLedger.day !== day) {
-      usageLedger = defaultLedger(day)
-      persistUsage()
-    }
-    return usageLedger
   }
   const persist = () => {
     if (writeTimer) clearTimeout(writeTimer)
@@ -4046,34 +3802,6 @@ export async function main(argv = process.argv.slice(2)) {
           sendJson(res, 200, { ok: true, config, state })
           return
         }
-        case '/usage': {
-          const ledger = rollUsageDay()
-          const session = typeof body.session === 'string'
-            ? body.session
-            : new URL(req.url, 'http://127.0.0.1').searchParams.get('session')
-          sendJson(res, 200, {
-            ok: true,
-            config: { usage: config.usage },
-            state: usageSummary(config, ledger),
-            session: session ? (ledger.sessions[session] ?? { requests: 0, tokens: 0 }) : null,
-            sessionLimit: usageStatus(config, ledger, session ?? '').limit,
-          })
-          return
-        }
-        case '/usage/config': {
-          const patch = body.config?.usage ?? body.usage ?? body
-          config.usage = normalizeUsageConfig({ ...config.usage, ...patch })
-          await flush()
-          const ledger = rollUsageDay()
-          sendJson(res, 200, { ok: true, config: { usage: config.usage }, state: usageSummary(config, ledger) })
-          return
-        }
-        case '/usage/reset': {
-          usageLedger = defaultLedger(usageDayKey(Date.now(), config.usage.resetHour))
-          await flushUsage()
-          sendJson(res, 200, { ok: true, config: { usage: config.usage }, state: usageSummary(config, usageLedger) })
-          return
-        }
         case '/abliterated': {
           if (req.method === 'POST') {
             const enabledParam = new URL(req.url, 'http://127.0.0.1').searchParams.get('enabled')
@@ -4141,9 +3869,7 @@ export async function main(argv = process.argv.slice(2)) {
           return
         }
         case '/reset-limits': {
-          usageLedger = defaultLedger(usageDayKey(Date.now(), config.usage.resetHour))
-          await flushUsage()
-          sendJson(res, 200, { ok: true, mode: 'local', usage: usageSummary(config, usageLedger) })
+          sendJson(res, 200, { ok: true, mode: 'local' })
           return
         }
         default:
@@ -4296,7 +4022,7 @@ export async function main(argv = process.argv.slice(2)) {
           })
         },
         () => {
-          if (!res.headersSent) sendJson(res, 413, { error: 'request body too large', code: 'usage_body_limit', maxBytes: MAX_EGRESS_REQUEST_BYTES })
+          if (!res.headersSent) sendJson(res, 413, { error: 'request body too large', code: 'body_limit', maxBytes: MAX_EGRESS_REQUEST_BYTES })
         },
       )
       return
@@ -4311,35 +4037,9 @@ export async function main(argv = process.argv.slice(2)) {
       return
     }
 
-    // Upstream proxy modes (standalone or /p/<profile>) meter the same ledger
-    // when the request is a completion call; everything else streams through.
+    // Upstream proxy modes (standalone or /p/<profile>) stream straight through.
     const dispatchUpstream = (profile, stripPrefix) => {
-      if (!isUpstreamPromptDispatch(req.method, pathname)) {
-        proxyToUpstream(req, res, profile, activeEgressProxyUrl(config, caps), stripPrefix, runtime.serverKey)
-        return
-      }
-      readUpstreamPrompt(req, (bodyBuffer) => {
-        const ledger = rollUsageDay()
-        const info = upstreamPromptInfo(req.headers, bodyBuffer)
-        const gate = usageStatus(config, ledger, info.session, info.tokens)
-        if (gate.blocked) {
-          recordUsage(ledger, info, 'blocked')
-          persistUsage()
-          sendJson(res, 429, {
-            error: 'usage limit reached',
-            code: 'usage_limit',
-            limit: gate.limit,
-            session: info.session,
-            usage: usageSummary(config, ledger),
-          })
-          return
-        }
-        recordUsage(ledger, info, 'allowed')
-        persistUsage()
-        proxyToUpstream(req, res, profile, activeEgressProxyUrl(config, caps), stripPrefix, runtime.serverKey, bodyBuffer)
-      }, () => {
-        sendJson(res, 413, { error: 'request body too large', code: 'usage_body_limit', maxBytes: MAX_UPSTREAM_BODY })
-      })
+      proxyToUpstream(req, res, profile, activeEgressProxyUrl(config, caps), stripPrefix, runtime.serverKey)
     }
 
     const prefixMatch = /^\/p\/([^/]+)(\/.*|$)/.exec(pathname)
@@ -4363,25 +4063,6 @@ export async function main(argv = process.argv.slice(2)) {
       req,
       MAX_ENGINE_REQUEST_BYTES,
       (bodyBuffer) => {
-        if (isPromptDispatch(req.method, pathname)) {
-          const ledger = rollUsageDay()
-          const info = promptUsageInfo(pathname, bodyBuffer)
-          const gate = usageStatus(config, ledger, info.session, info.tokens)
-          if (gate.blocked) {
-            recordUsage(ledger, info, 'blocked')
-            persistUsage()
-            sendJson(res, 429, {
-              error: 'usage limit reached',
-              code: 'usage_limit',
-              limit: gate.limit,
-              session: info.session,
-              usage: usageSummary(config, ledger),
-            })
-            return
-          }
-          recordUsage(ledger, info, 'allowed')
-          persistUsage()
-        }
         const forward = () => {
           if (res.destroyed || res.writableEnded) return
           proxyToEngine(req, res, upstreamUrl, bodyBuffer, upstreamAuth, abliterated)
@@ -4393,7 +4074,7 @@ export async function main(argv = process.argv.slice(2)) {
         forward()
       },
       () => {
-        if (!res.headersSent) sendJson(res, 413, { error: 'request body too large', code: 'usage_body_limit', maxBytes: MAX_ENGINE_REQUEST_BYTES })
+        if (!res.headersSent) sendJson(res, 413, { error: 'request body too large', code: 'body_limit', maxBytes: MAX_ENGINE_REQUEST_BYTES })
       },
     )
   })
@@ -4484,7 +4165,6 @@ export async function main(argv = process.argv.slice(2)) {
     stopChild(sshChild)
     try { engineRelay?.server?.close() } catch {}
     try { engineRelay = null } catch {}
-    usageWriteNow()
     if (lock.lockFile) releaseBridgeLock(lock.lockFile)
     setTimeout(() => process.exit(0), 300).unref()
   }

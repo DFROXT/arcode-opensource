@@ -113,8 +113,7 @@ Or, for a package install: `sudo apt remove arcode`.
   OpenAI-compatible proxy, registering the `qoder` provider in
   `opencode.json` (credentials in `<config>/opencode/arcode-qoder.json`, mode
   0600; proxy on `127.0.0.1:43190`, override with
-  `ARCODE_QODER_PROXY_PORT`). The local "Reset limit" button zeroes the local
-  usage ledger.
+  `ARCODE_QODER_PROXY_PORT`).
 - Auto-update is not wired for Linux; replace the tree to upgrade.
 
 ## Engine binary

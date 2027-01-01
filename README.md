@@ -141,7 +141,6 @@ session workspace, `Connected` model handshake and a streamed reply.*
 | 🖥️ | **Matugen desktop theme (Linux)** | Syncs the active Arcode palette into GTK 3/4, KDE/Qt and Qt6CT, with live wallpaper colours — see [`docs/DESKTOP-THEME.md`](docs/DESKTOP-THEME.md). |
 | 🔀 | **Diff & Git** | Integrated diff viewer and Git status inside the workspace. |
 | 🛡️ | **Egress Shield** | Bridge-backed egress actions (Tor, WireProxy, warp, harvest) on `/_arcodeapp/*` routes, with prefix fallback when an engine speaks the legacy route. |
-| 🛡️ | **Usage limits** | Local prompt ledger with daily request/token caps and per-session caps, enforced by the bridge (`/_arcodeapp/usage*`) - see [`docs/USAGE-LIMITS.md`](docs/USAGE-LIMITS.md). |
 | ⚡ | **Offline helpers** | Windows ships Tor, WireProxy and curl-impersonate in `deps/`, plus `freebuff` helpers in `freebuff/`. Linux bundles WireProxy and curl-impersonate via `scripts/fetch-deps.mjs` and uses the distro Tor. |
 | 🧩 | **Readable source** | The main bundle is the source of truth — no obfuscation, no loader, no hidden layer. |
 
@@ -517,7 +516,6 @@ Nothing here is shipped yet — this is the roadmap, not a changelog entry.
 | --- | --- |
 | [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) | Process chain, launcher, shell, engine, IPC, update path |
 | [`docs/DESKTOP-THEME.md`](docs/DESKTOP-THEME.md) | Matugen GTK/Qt desktop theme sync and Linux Appearance palettes |
-| [`docs/USAGE-LIMITS.md`](docs/USAGE-LIMITS.md) | Local prompt ledger, daily/session caps, `/_arcodeapp/usage*` routes |
 | [`docs/STANDALONE-BACKEND.md`](docs/STANDALONE-BACKEND.md) | Stripped standalone backend, upstream host + API key proxy, CLI presets |
 | [`docs/PATCHING.md`](docs/PATCHING.md) | Every anchor the patch changes, and why |
 | [`docs/BUILDING.md`](docs/BUILDING.md) | Windows build from scratch |
