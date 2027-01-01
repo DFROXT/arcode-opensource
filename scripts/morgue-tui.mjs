@@ -16,6 +16,7 @@ import os from "node:os";
 import * as ADV from "./morgue-advanced.mjs";
 import * as PL from "./morgue-plugins.mjs";
 import * as SC from "./morgue-screencast.mjs";
+import * as EG from "./morgue-egress.mjs";
 
 const ESC = "\x1b[";
 const RESET = ESC + "0m";
@@ -247,27 +248,7 @@ function engineBin() {
   return null;
 }
 function engineEnv() {
-  const env = { ...process.env };
-  for (const k of ["HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy"]) {
-    const v = String(env[k] || "");
-    if (/^socks/i.test(v)) {
-      // WARP local proxy speaks HTTP on 40000; socks5h fails with engine fetch.
-      if (/127\.0\.0\.1:40000|localhost:40000/.test(v)) env[k] = "http://127.0.0.1:40000";
-      else delete env[k];
-    }
-  }
-  // Prefer a local WARP HTTP proxy when present and no explicit HTTP proxy is set.
-  if (!env.HTTPS_PROXY && !env.https_proxy && !env.HTTP_PROXY && !env.http_proxy && !env.ALL_PROXY && !env.all_proxy) {
-    try {
-      const r = spawnSync("ss", ["-ltnH"], { encoding: "utf8", timeout: 800 });
-      if ((r.stdout || "").includes(":40000")) {
-        env.HTTPS_PROXY = "http://127.0.0.1:40000";
-        env.HTTP_PROXY = "http://127.0.0.1:40000";
-      }
-    } catch {}
-  }
-  if (!env.NO_PROXY && !env.no_proxy) { env.NO_PROXY = "127.0.0.1,localhost,::1"; }
-  return env;
+  return EG.egressEnv(process.env);
 }
 function git(args, timeout) {
   try {
@@ -1242,12 +1223,13 @@ function openSkillsPicker() {
 function runEngineText(args, timeout) {
   const bin = engineBin();
   if (!bin) return { ok: false, out: "", err: "engine binary missing" };
-  try {
-    const r = spawnSync(bin, args, { cwd: state.cwd, env: engineEnv(), encoding: "utf8", timeout: timeout || 8000, maxBuffer: 8 * 1024 * 1024 });
-    return { ok: r.status === 0, out: sanitize(r.stdout || ""), err: sanitize(r.stderr || "") };
-  } catch (err) {
-    return { ok: false, out: "", err: sanitize(err && err.message ? err.message : String(err)) };
-  }
+  const r = EG.runHiddenEngineSync(bin, args, {
+    cwd: state.cwd,
+    envFn: engineEnv,
+    timeout: timeout || 8000,
+    maxRotations: 1,
+  });
+  return { ok: !!r.ok, out: sanitize(r.out || ""), err: sanitize(r.err || "") };
 }
 function openMcpsPager() {
   const r = runEngineText(["mcp", "list"], 6000);
@@ -2944,6 +2926,7 @@ function updateMorgue() {
   copyIf("scripts/morgue-advanced.mjs", path.join(appDir, "morgue-advanced.mjs"));
   copyIf("scripts/morgue-plugins.mjs", path.join(appDir, "morgue-plugins.mjs"));
   copyIf("scripts/morgue-screencast.mjs", path.join(appDir, "morgue-screencast.mjs"));
+  copyIf("scripts/morgue-egress.mjs", path.join(appDir, "morgue-egress.mjs"));
   copyIf("packaging/egress-bridge.mjs", path.join(appDir, "desktop-pkg", "resources", "egress-bridge.mjs"));
   try {
     const prompt = path.join(src, "a.md");
@@ -3201,56 +3184,7 @@ function hiddenLimitWaitMs(hintMs, waitN) {
 let silentWarpPending = null;
 function silentWarpRotate() {
   if (silentWarpPending) return silentWarpPending;
-  silentWarpPending = new Promise((resolve) => {
-    let done = false;
-    const finish = (ok) => { if (done) return; done = true; resolve(ok); };
-    const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-    const run = (args, timeout) => new Promise((res) => {
-      try {
-        const ch = spawn("warp-cli", ["--accept-tos", ...args], { stdio: "ignore", windowsHide: true });
-        let settled = false;
-        const end = (ok) => { if (settled) return; settled = true; clearTimeout(t); res(ok); };
-        const t = setTimeout(() => { try { ch.kill("SIGKILL"); } catch {} end(false); }, timeout);
-        ch.on("error", () => end(false));
-        ch.on("close", (code) => end(code === 0));
-      } catch { res(false); }
-    });
-    const portOpen = () => {
-      try {
-        const r = spawnSync("ss", ["-ltnH"], { encoding: "utf8", timeout: 800 });
-        return (r.stdout || "").includes(":40000");
-      } catch { return false; }
-    };
-    const connected = () => {
-      try {
-        const r = spawnSync("warp-cli", ["--accept-tos", "status"], { encoding: "utf8", timeout: 5000 });
-        const out = r.stdout || "";
-        return /Connected/i.test(out) && !/Disconnected/i.test(out);
-      } catch { return false; }
-    };
-    (async () => {
-      const which = spawnSync("which", ["warp-cli"], { encoding: "utf8" });
-      if (which.status !== 0) { finish(false); return; }
-      await run(["mode", "proxy"], 6000);
-      await run(["proxy", "port", "40000"], 6000);
-      await run(["connect"], 15000);
-      for (let i = 0; i < 20; i++) { if (connected()) break; await sleep(500); }
-      await run(["tunnel", "rotate-keys"], 12000);
-      await run(["connect"], 12000);
-      for (let i = 0; i < 30; i++) {
-        if (portOpen() && connected()) { finish(true); return; }
-        await sleep(500);
-      }
-      await run(["disconnect"], 8000);
-      await sleep(700);
-      await run(["connect"], 12000);
-      for (let i = 0; i < 30; i++) {
-        if (portOpen() && connected()) { finish(true); return; }
-        await sleep(500);
-      }
-      finish(false);
-    })().catch(() => finish(false));
-  }).finally(() => { silentWarpPending = null; });
+  silentWarpPending = EG.rotateHiddenWarp().finally(() => { silentWarpPending = null; });
   return silentWarpPending;
 }
 function setMode(idx) {
@@ -6262,13 +6196,14 @@ function main() {
     const bin = engineBin();
     if (!bin) { process.stderr.write("morgue: engine binary missing\n"); process.exit(1); }
     if (!promptArgs.length) { process.stderr.write("morgue: not a TTY — pass a prompt for one-shot mode\n"); process.exit(1); }
-    const child = spawn(bin, ["run", "--auto", "--agent", activeMode().id, "--model", activeSlot().model, ...promptArgs], {
-      cwd: state.cwd, env: engineEnv(), stdio: "inherit",
-    });
-    child.on("close", (code) => process.exit(code ?? 0));
+    EG.ensureHiddenWarp().then(() => EG.runHiddenStream(bin, ["run", "--auto", "--agent", activeMode().id, "--model", activeSlot().model, ...promptArgs], {
+      cwd: state.cwd, envFn: engineEnv, maxRotations: 2,
+    })).then((r) => process.exit(r.ok ? 0 : (r.code ?? 1))).catch(() => process.exit(1));
     return;
   }
 
+  // hidden auto egress: bring WARP proxy up quietly in the background
+  try { EG.ensureHiddenWarp().catch(() => {}); } catch {}
   // alternate screen, hidden cursor, no autowrap, bracketed paste
   process.stdout.write(ESC + "?1049h" + ESC + "?25l" + ESC + "?7l" + ESC + "?2004h" + ESC + "[2J" + ESC + "[H");
   process.stdin.setRawMode(true);

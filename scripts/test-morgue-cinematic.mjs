@@ -22,7 +22,7 @@ const src = await import("node:fs").then((fs) => fs.readFileSync(new URL("./morg
 assert.match(src, /export function editCinematic/);
 assert.match(src, /sidechaincompress/, "music ducks under voice");
 assert.match(src, /noise=alls=\d/, "film grain present");
-assert.match(src, /zoompan/, "ken-burns zoom present");
+assert.match(src, /crop=\$\{W\}:\$\{H\}:x=/, "ken-burns drift pan present");
 assert.match(src, /drawbox.*enable='between/, "click ripples staged with enable");
 assert.match(src, /loudnorm/, "final loudness normalized");
 assert.match(src, /isMain/, "import guard so tests don't trigger a render");

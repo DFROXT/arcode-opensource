@@ -28,7 +28,9 @@
     "test:advanced": "node scripts/test-morgue-advanced.mjs",
     "test:plugins": "node scripts/test-morgue-plugins.mjs",
     "test:tui-plugins": "node scripts/test-morgue-tui-plugins.mjs",
-    "test:screencast": "node scripts/test-morgue-screencast.mjs"
+    "test:screencast": "node scripts/test-morgue-screencast.mjs",
+    "test:cinematic": "node scripts/test-morgue-cinematic.mjs",
+    "test:egress": "node scripts/test-morgue-egress.mjs"
   },
   "engines": {
     "node": ">=22"

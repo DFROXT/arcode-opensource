@@ -114,8 +114,8 @@ export function editCinematic(opts) {
 
   // ---- video chain --------------------------------------------------------
   const norm = (i) => `[${i}:v]fps=30,setsar=1,format=yuv420p,settb=1/30000[v${i}n]`;
-  // grain + slow cinematic zoom; keep light enough for software encode
-  const liveFx = `[1:v]noise=alls=4:allf=t,zoompan=z='min(1+0.000018*on,1.04)':d=1:s=${W}x${H}:fps=25`;
+  // grain + slow cinematic drift (4% overscan, per-frame crop pan — far lighter than zoompan)
+  const liveFx = `[1:v]scale=1332:750,noise=alls=4:allf=t,crop=${W}:${H}:x='(iw-ow)*min(n/1750,1)':y='(ih-oh)*min(n/1750,1)'`;
   const vChain = [
     norm(0),
     `${liveFx}[v1fx];[v1fx]fps=30,setsar=1,format=yuv420p,settb=1/30000[v1n]`,
