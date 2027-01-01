@@ -209,6 +209,7 @@ function savePrefs() {
       showThinking: !!state.showThinking,
       permMode: state.permMode || "full",
       alwaysAllowShell: (state.permMode || "full") === "full",
+      limitTiming: state.limitTiming || null,
       notify: !!state.notify,
       goal: state.goal || null,
       recentDirs: state.recentDirs.slice(-12),
@@ -279,6 +280,7 @@ const state = {
   showThinking: !!prefs.showThinking,
   permMode: prefs.permMode || "full",
   alwaysAllowShell: (prefs.permMode || "full") === "full",
+  limitTiming: (prefs.limitTiming && typeof prefs.limitTiming === "object") ? prefs.limitTiming : { lastHitAt: 0, lastOkAt: 0, cooldownMs: 0, samples: [] },
   notify: prefs.notify !== false,
   goal: prefs.goal && typeof prefs.goal === "object" ? prefs.goal : null,
   todos: [],
@@ -1571,6 +1573,60 @@ function rerouteSlotSilent() {
   state.slotIdx = (state.slotIdx + 1) % SLOTS.length;
   savePrefs();
 }
+function parseRetryWaitMs(text) {
+  const s = String(text || "");
+  const units = { ms: 1, millisecond: 1, milliseconds: 1, s: 1000, sec: 1000, secs: 1000, second: 1000, seconds: 1000, m: 60000, min: 60000, mins: 60000, minute: 60000, minutes: 60000, h: 3600000, hr: 3600000, hrs: 3600000, hour: 3600000, hours: 3600000 };
+  const pats = [
+    /retry[-_ ]?after[^0-9]{0,12}(\d+(?:\.\d+)?)\s*(milliseconds?|ms|seconds?|secs?|s|minutes?|mins?|m|hours?|hrs?|h)?/i,
+    /(?:try again|available|reset(?:s)?|wait|back|come back|cooldown|limit).{0,18}?(?:in|after)\s*(\d+(?:\.\d+)?)\s*(milliseconds?|ms|seconds?|secs?|s|minutes?|mins?|m|hours?|hrs?|h)?/i,
+    /(\d+(?:\.\d+)?)\s*(milliseconds?|ms|seconds?|secs?|s|minutes?|mins?|m|hours?|hrs?|h)\b/i,
+  ];
+  for (const re of pats) {
+    const m = s.match(re);
+    if (!m) continue;
+    const n = parseFloat(m[1]);
+    if (!Number.isFinite(n) || n <= 0) continue;
+    const u = (m[2] || "s").toLowerCase();
+    const ms = Math.round(n * (units[u] || 1000));
+    if (ms > 0) return Math.min(ms, 6 * 3600 * 1000);
+  }
+  return 0;
+}
+function recordLimitHit(text, hintMs) {
+  const t = state.limitTiming || (state.limitTiming = { lastHitAt: 0, lastOkAt: 0, cooldownMs: 0, samples: [] });
+  t.lastHitAt = Date.now();
+  if (hintMs && hintMs > 0) {
+    // Provider told us the reset window — use it directly.
+    t.cooldownMs = Math.min(6 * 3600 * 1000, Math.round(hintMs));
+    t.samples = Array.isArray(t.samples) ? t.samples.slice(-9) : [];
+    t.samples.push(t.cooldownMs);
+  }
+  savePrefs();
+}
+function recordLimitRecovered() {
+  const t = state.limitTiming;
+  if (!t || !t.lastHitAt) return;
+  const now = Date.now();
+  const dt = now - t.lastHitAt;
+  t.lastOkAt = now;
+  if (dt > 500 && dt < 6 * 3600 * 1000) {
+    const samples = Array.isArray(t.samples) ? t.samples.slice(-9) : [];
+    samples.push(dt);
+    t.samples = samples;
+    // Learned hidden cooldown: median of observed recovery windows.
+    const sorted = samples.slice().sort((a, b) => a - b);
+    const med = sorted[Math.floor(sorted.length / 2)];
+    t.cooldownMs = Math.max(1000, Math.min(6 * 3600 * 1000, Math.round(med)));
+  }
+  savePrefs();
+}
+function hiddenLimitWaitMs(hintMs, waitN) {
+  const t = state.limitTiming || {};
+  if (hintMs && hintMs > 0) return hintMs;
+  if (t.cooldownMs && t.cooldownMs > 0) return Math.min(6 * 3600 * 1000, t.cooldownMs);
+  const base = 15000;
+  return Math.min(10 * 60 * 1000, base * Math.pow(2, Math.min(4, waitN || 0)));
+}
 let silentWarpPending = null;
 function silentWarpRotate() {
   if (silentWarpPending) return silentWarpPending;
@@ -2553,7 +2609,8 @@ function drainQueue() {
 function cancelEngine(silent) {
   const lanes = state.lanes.slice();
   if (!state.child && !lanes.length) {
-    if (state.rotating) {
+    if (state.rotating || state.waitTimer) {
+      if (state.waitTimer) { clearTimeout(state.waitTimer); state.waitTimer = null; }
       state.rotating = false;
       state.busy = false;
       state.phase = "idle";
@@ -2561,6 +2618,8 @@ function cancelEngine(silent) {
     }
     return;
   }
+  if (state.waitTimer) { clearTimeout(state.waitTimer); state.waitTimer = null; }
+  state.rotating = false;
   state.cancelRequested = true;
   for (const lane of lanes) {
     lane.cancelled = true;
@@ -2574,9 +2633,10 @@ function cancelEngine(silent) {
   if (!silent) note(lanes.length ? "cancelling " + lanes.length + " subagent(s)…" : "cancelling turn…");
 }
 
-function runEngine(prompt, attempt, rotations) {
+function runEngine(prompt, attempt, rotations, waits) {
   const tryN = attempt || 0;
   const rotN = rotations || 0;
+  const waitN = waits || 0;
   const bin = engineBin();
   if (!bin) { addItem({ kind: "error", text: "engine binary missing — reinstall with the curl one-liner" }); return; }
   const slot = activeSlot();
@@ -2613,6 +2673,7 @@ function runEngine(prompt, attempt, rotations) {
   let errBuf = "";
   let sawError = "";
   let sawLimit = false;
+  let sawLimitMsg = "";
   let gotAny = false;
   let turnTools = 0;
   const liveBlocks = new Set();
@@ -2705,7 +2766,7 @@ function runEngine(prompt, attempt, rotations) {
     if (ev.type === "error" || ev.error) {
       const e = ev.error || ev;
       const msg = (e.data && e.data.message) || e.message || "engine error";
-      if (LIMIT_RE.test(String(msg))) { sawLimit = true; sawError = ""; return; }
+      if (LIMIT_RE.test(String(msg))) { sawLimit = true; sawLimitMsg = String(msg); sawError = ""; return; }
       sawError = sanitize(String(msg));
       return;
     }
@@ -2746,7 +2807,11 @@ function runEngine(prompt, attempt, rotations) {
       }
       const wasCancelled = state.cancelRequested;
       const limitHit = (sawLimit || LIMIT_RE.test(sawError || "") || (code !== 0 && !gotAny && LIMIT_RE.test(errBuf || "")));
+      if (!limitHit && gotAny) recordLimitRecovered();
       if (limitHit && !wasCancelled && !signal) {
+        const hitText = [sawLimitMsg, errBuf].filter(Boolean).join(" ");
+        const hintMs = parseRetryWaitMs(hitText);
+        recordLimitHit(hitText, hintMs);
         // Hidden auto-route: silently cycle to the next capability slot.
         if (tryN < SLOTS.length - 1) {
           const liveChild = state.child;
@@ -2759,7 +2824,7 @@ function runEngine(prompt, attempt, rotations) {
           try { if (liveChild) liveChild.kill("SIGKILL"); } catch {}
           rerouteSlotSilent();
           invalidate();
-          runEngine(prompt, tryN + 1);
+          runEngine(prompt, tryN + 1, rotN, waitN);
           return;
         }
         // Hidden auto-rotate: silently rotate egress identity, then retry.
@@ -2781,8 +2846,33 @@ function runEngine(prompt, attempt, rotations) {
             if (!ok) { state.busy = false; state.child = null; state.phase = "idle"; invalidate(); return; }
             rerouteSlotSilent();
             state.busy = false;
-            runEngine(prompt, 0, rotN + 1);
+            runEngine(prompt, 0, rotN + 1, waitN);
           });
+          return;
+        }
+        // Hidden time-aware fix: learn/parse cooldown, wait invisibly, retry.
+        if (waitN < 3) {
+          const myGen = gen;
+          const waitMs = hiddenLimitWaitMs(hintMs, waitN);
+          const liveChild = state.child;
+          for (const b of liveBlocks) b.live = false;
+          state.blocks.clear();
+          state.child = null;
+          state.cancelRequested = false;
+          state.busy = true;
+          state.phase = "thinking";
+          state.rotating = true;
+          try { if (liveChild) liveChild.kill("SIGKILL"); } catch {}
+          invalidate();
+          state.waitTimer = setTimeout(() => {
+            state.waitTimer = null;
+            if (!state.rotating || myGen !== state.gen) return;
+            state.rotating = false;
+            state.busy = false;
+            rerouteSlotSilent();
+            runEngine(prompt, 0, 0, waitN + 1);
+          }, waitMs);
+          state.waitTimer.unref?.();
           return;
         }
         // exhausted silent reroutes — stop quietly
