@@ -1382,6 +1382,16 @@ function updateMorgue() {
       fs.copyFileSync(prompt, gd);
       copied.push("AGENTS.md");
     }
+    const cfgPath = path.join(os.homedir(), ".config", "opencode", "opencode.json");
+    let cfg = {};
+    try { cfg = JSON.parse(fs.readFileSync(cfgPath, "utf8")) || {}; } catch {}
+    const want = (cfg.websearch && cfg.websearch.provider) || "random";
+    if (!cfg.websearch || cfg.websearch.provider !== want) {
+      cfg.websearch = { ...(cfg.websearch || {}), provider: want };
+      fs.mkdirSync(path.dirname(cfgPath), { recursive: true });
+      fs.writeFileSync(cfgPath, JSON.stringify(cfg, null, 2) + "\n");
+      copied.push("opencode.json");
+    }
   } catch {}
   const lines = [
     "MORGUE update",

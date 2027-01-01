@@ -223,6 +223,7 @@ install_tui() {
             cp -- "$prompt" "$gdir/AGENTS.md"
             echo "global prompt synced: $gdir/AGENTS.md"
         fi
+        node -e 'const fs=require("fs");const p=process.argv[1];let j={};try{j=JSON.parse(fs.readFileSync(p,"utf8"))}catch{};j.websearch={...(j.websearch||{}),provider:(j.websearch&&j.websearch.provider)||"random"};fs.writeFileSync(p,JSON.stringify(j,null,2)+"\n")' "$gdir/opencode.json" 2>/dev/null || true
     fi
 }
 
