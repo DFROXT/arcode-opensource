@@ -32,6 +32,62 @@ FM = "/usr/share/fonts/truetype/lato/Lato-Medium.ttf"
 
 TITLE = "MORGUE"
 TAGLINE = "WHERE DEAD CODE WAKES UP"
+PROJECT = None
+
+DEFAULT_SCENES = [
+    (0.0, 4.6), (4.6, 9.8), (9.8, 15.0),
+    (15.0, 20.2), (20.2, 25.4), (25.4, 30.0),
+]
+
+def apply_project(path):
+    """Load an editor project JSON: title, tagline, scenes (text/accent/gain/mute/sfx)."""
+    global PROJECT, TITLE, TAGLINE
+    if not path:
+        return
+    with open(path, "r", encoding="utf-8") as fh:
+        PROJECT = json.load(fh)
+    if isinstance(PROJECT, dict):
+        if PROJECT.get("title"):
+            TITLE = str(PROJECT["title"])
+        if PROJECT.get("tagline"):
+            TAGLINE = str(PROJECT["tagline"])
+
+def proj_scene(i):
+    if not isinstance(PROJECT, dict):
+        return {}
+    sc = PROJECT.get("scenes")
+    if isinstance(sc, list) and i < len(sc) and isinstance(sc[i], dict):
+        return sc[i]
+    return {}
+
+def scene_bounds():
+    out = []
+    for i, (d0, d1) in enumerate(DEFAULT_SCENES):
+        sc = proj_scene(i)
+        try:
+            s0 = float(sc.get("start", d0))
+            s1 = float(sc.get("end", d1))
+        except (TypeError, ValueError):
+            s0, s1 = d0, d1
+        out.append((s0, s1))
+    return out
+
+def scene_meta(i, title, sub):
+    sc = proj_scene(i)
+    t = str(sc.get("title") or title)
+    b = str(sc.get("subtitle") if sc.get("subtitle") is not None else sub)
+    return t, b
+
+def hex_rgb(v, fallback):
+    try:
+        if isinstance(v, (list, tuple)) and len(v) >= 3:
+            return (int(v[0]), int(v[1]), int(v[2]))
+        h = str(v or "").strip().lstrip("#")
+        if len(h) == 6:
+            return (int(h[0:2], 16), int(h[2:4], 16), int(h[4:6], 16))
+    except Exception:
+        pass
+    return fallback
 
 def title_size(text, base=158):
     if len(text) <= 6:
@@ -194,14 +250,41 @@ def schedule():
     add(27.90, "tick", 0.5)
     add(28.40, "pop_hi", 0.5)
     ev.sort()
+    if isinstance(PROJECT, dict):
+        bounds = scene_bounds()
+        out = []
+        for (t, name, gain) in ev:
+            idx = None
+            for i, (s0, s1) in enumerate(bounds):
+                if (s0 <= t < s1) or (i == len(bounds) - 1 and s0 <= t <= s1):
+                    idx = i
+                    break
+            if idx is None:
+                out.append((t, name, gain))
+                continue
+            sc = proj_scene(idx)
+            if sc.get("mute"):
+                continue
+            muted = sc.get("mutedTypes") or sc.get("muted_types") or []
+            if isinstance(muted, list) and name in muted:
+                continue
+            try:
+                g = float(sc.get("gain", 1.0))
+            except (TypeError, ValueError):
+                g = 1.0
+            g = max(0.0, min(2.0, g))
+            if g <= 0.001:
+                continue
+            out.append((t, name, round(gain * g, 3)))
+        ev = out
     return ev
 
 # -------------------------------------------------------------- scenes ---
 def scene1(d, t):
     # intro: letter drop + underline sweep
     t0 = 0.12
-    letters = TITLE
-    f = F(FB, title_size(TITLE, 158))
+    letters = scene_meta(0, TITLE, "")[0]
+    f = F(FB, title_size(letters, 158))
     spacing = 10
     widths = [f.getlength(ch) for ch in letters]
     total = sum(widths) + spacing * (len(letters) - 1)
@@ -234,7 +317,8 @@ def scene1(d, t):
     # tagline tracking in
     p = clamp((t - 1.25) / 0.7)
     if p > 0:
-        text_track(d, W / 2, 512, TAGLINE, F(FBO, 27), BONE, 4 + 10 * eo(p), 255 * p)
+        tagl = scene_meta(0, "", "")[1] or TAGLINE
+        text_track(d, W / 2, 512, tagl, F(FBO, 27), BONE, 4 + 10 * eo(p), 255 * p)
     # scanline
     sy = int((t / 4.6) * H)
     d.rectangle([0, sy, W, sy + 2], fill=rgba(BONE, 18))
@@ -247,11 +331,12 @@ def card(d, x, y, w, h, t, accent=BLOOD, active=0.0):
     d.rectangle([x + 18, y, x + w - 18, y + 5], fill=rgba(accent, 220))
 
 def scene2(d, t):
+    hd, sb = scene_meta(1, "CAPABILITY SLOTS", "FIVE SLOTS  ·  REAL MODELS STAY SEALED")
     d.rounded_rectangle([70, 54, 78, 88], 3, fill=rgba(BLOOD, 255))
-    text_left(d, 92, 70, "CAPABILITY SLOTS", F(FB, 34), BONE, 3, 255)
+    text_left(d, 92, 70, hd, F(FB, 34), BONE, 3, 255)
     p = clamp((t - 0.1) / 0.4)
     if p > 0:
-        text_left(d, 92, 106, "FIVE SLOTS  ·  REAL MODELS STAY SEALED", F(FM, 17), DIM, 2.5, 230 * p)
+        text_left(d, 92, 106, sb, F(FM, 17), DIM, 2.5, 230 * p)
     slots = [("SCRIBE", "Fast drafting", "S"), ("ORACLE", "Deep reasoning", "O"), ("SENATE", "Long context", "N"),
              ("MUSE", "Vision + creative", "M"), ("COURIER", "Quick replies", "C")]
     cw, ch, gap = 212, 236, 18
@@ -292,11 +377,12 @@ def scene2(d, t):
         text_track(d, W / 2, 578, "TASK  →  RIGHT BRAIN, EVERY TIME", F(FBO, 18), BONE, 4, 220 * p)
 
 def scene3(d, t):
+    hd, sb = scene_meta(2, "SWARM AGENTS", "SPAWN  ·  EDIT  ·  REVIEW  ·  SHIP IN PARALLEL")
     d.rounded_rectangle([70, 54, 78, 88], 3, fill=rgba(BLOOD, 255))
-    text_left(d, 92, 70, "SWARM AGENTS", F(FB, 34), BONE, 3, 255)
+    text_left(d, 92, 70, hd, F(FB, 34), BONE, 3, 255)
     p = clamp((t - 0.1) / 0.4)
     if p > 0:
-        text_left(d, 92, 106, "SPAWN  ·  EDIT  ·  REVIEW  ·  SHIP IN PARALLEL", F(FM, 17), DIM, 2.5, 230 * p)
+        text_left(d, 92, 106, sb, F(FM, 17), DIM, 2.5, 230 * p)
     # terminal window
     px, py, pw, ph = 70, 140, 690, 448
     pr = clamp((t - 0.05) / 0.35)
@@ -374,11 +460,12 @@ def scene3(d, t):
             d.line([(nx + 20, ny - 33), (nx + 25, ny - 27), (nx + 32, ny - 39)], fill=(10, 10, 12, int(255 * pc)), width=3)
 
 def scene4(d, t):
+    hd, sb = scene_meta(3, "PLUGIN ECOSYSTEM", "MARKETPLACE  ·  MCP  ·  SKILLS  ·  ONE KEYSTROKE")
     d.rounded_rectangle([70, 54, 78, 88], 3, fill=rgba(BLOOD, 255))
-    text_left(d, 92, 70, "PLUGIN ECOSYSTEM", F(FB, 34), BONE, 3, 255)
+    text_left(d, 92, 70, hd, F(FB, 34), BONE, 3, 255)
     p = clamp((t - 0.1) / 0.4)
     if p > 0:
-        text_left(d, 92, 106, "MARKETPLACE  ·  MCP  ·  SKILLS  ·  ONE KEYSTROKE", F(FM, 17), DIM, 2.5, 230 * p)
+        text_left(d, 92, 106, sb, F(FM, 17), DIM, 2.5, 230 * p)
     # tiles 2x2 left
     tiles = [
         ("PLUGINS", "62", "catalog entries", "62"),
@@ -439,11 +526,12 @@ def scene4(d, t):
         text_c(d, kx + 212, ky + 16, v, F(FBO, 15), BLOOD_HI, 245 * pk)
 
 def scene5(d, t):
+    hd, sb = scene_meta(4, "HIDDEN AUTO-EGRESS", "LIMIT HIT  →  ROTATE EXIT  →  RETRY, SILENTLY")
     d.rounded_rectangle([70, 54, 78, 88], 3, fill=rgba(BLOOD, 255))
-    text_left(d, 92, 70, "HIDDEN AUTO-EGRESS", F(FB, 34), BONE, 3, 255)
+    text_left(d, 92, 70, hd, F(FB, 34), BONE, 3, 255)
     p = clamp((t - 0.1) / 0.4)
     if p > 0:
-        text_left(d, 92, 106, "LIMIT HIT  →  ROTATE EXIT  →  RETRY, SILENTLY", F(FM, 17), DIM, 2.5, 230 * p)
+        text_left(d, 92, 106, sb, F(FM, 17), DIM, 2.5, 230 * p)
     # globe wireframe left
     gx, gy, R = 360, 360, 148
     pr = clamp((t - 0.1) / 0.4)
@@ -524,8 +612,8 @@ def scene6(d, t):
         return
     e = eob(p)
     # wordmark scale in
-    big = F(FB, title_size(TITLE, 146))
-    txt = TITLE
+    txt = scene_meta(5, TITLE, "")[0]
+    big = F(FB, title_size(txt, 146))
     total = sum(big.getlength(c) for c in txt) + 8 * (len(txt) - 1)
     for k, a in enumerate((30, 18, 10)):
         rr_w = (total + 140 + k * 40) * e
@@ -548,7 +636,8 @@ def scene6(d, t):
     # tagline
     pt = clamp((t - 1.05) / 0.5)
     if pt > 0:
-        text_track(d, W / 2, 384, TAGLINE, F(FBO, 27), BONE, 4 + 8 * eo(pt), 255 * pt)
+        tagl2 = scene_meta(5, "", "")[1] or TAGLINE
+        text_track(d, W / 2, 384, tagl2, F(FBO, 27), BONE, 4 + 8 * eo(pt), 255 * pt)
     # chips
     chips = [("/help · 25+ commands", 1.55), ("plugins · mcp · skills", 1.85), ("swarm · record · egress", 2.15)]
     total_w = 0
@@ -573,7 +662,7 @@ def scene6(d, t):
     if pf > 0:
         blink = 1.0 if int(t * 2.4) % 2 == 0 else 0.25
         d.rectangle([W / 2 - 8, 574, W / 2 + 8, 600], fill=rgba(BLOOD, 230 * pf * blink))
-        text_track(d, W / 2, 642, f"DFROXT  ·  {TITLE}  ·  v2.1.0", F(FM, 16), DIM, 4, 200 * pf)
+        text_track(d, W / 2, 642, f"DFROXT  ·  {txt}  ·  v2.1.0", F(FM, 16), DIM, 4, 200 * pf)
 
 # ------------------------------------------------------------- render -----
 SCENES = [(0.0, 4.6, scene1), (4.6, 9.8, scene2), (9.8, 15.0, scene3),
@@ -581,15 +670,27 @@ SCENES = [(0.0, 4.6, scene1), (4.6, 9.8, scene2), (9.8, 15.0, scene3),
 CUTS = [4.6, 9.8, 15.0, 20.2, 25.4]
 
 def render_frame(t):
+    global BLOOD, BLOOD_HI
     img = bg_image().copy()
     draw_background(img, t)
     d = ImageDraw.Draw(img, "RGBA")
     blood_bars(d, t)
-    for s0, s1, fn in SCENES:
-        if s0 <= t < s1 or (s0 == 25.4 and t >= 25.4):
-            fn(d, t - s0)
+    bounds = scene_bounds()
+    base_blood, base_hi = BLOOD, BLOOD_HI
+    cuts = []
+    for i, (s0, s1, fn) in enumerate(SCENES):
+        b0, b1 = bounds[i]
+        cuts.append(b0)
+        if b0 <= t < b1 or (i == len(SCENES) - 1 and t >= b0):
+            sc = proj_scene(i)
+            acc = hex_rgb(sc.get("accent"), None) if sc else None
+            if acc is not None and acc != base_blood:
+                BLOOD = acc
+                BLOOD_HI = mixc(acc, (255, 255, 255), 0.32)
+            fn(d, t - b0)
+            BLOOD, BLOOD_HI = base_blood, base_hi
     # white flash cuts
-    for b in CUTS:
+    for b in cuts:
         dt = abs(t - b)
         if dt < 0.07:
             a = int(120 * (1 - dt / 0.07))
@@ -603,6 +704,8 @@ def render_frame(t):
 def mode_video(out, flags=None):
     global TITLE, TAGLINE
     flags = flags or {}
+    if flags.get("project"):
+        apply_project(flags["project"])
     if flags.get("title"):
         TITLE = flags["title"]
     if flags.get("tagline"):
@@ -746,6 +849,34 @@ def mode_sfx(out_dir):
     write_wav(mix_path, buf)
     print(json.dumps({"ok": True, "events": len(ev), "types": names, "mix": mix_path, "seconds": DUR}))
 
+def mode_preview(flags):
+    """Single frame -> compact JSON of top/bottom pixel hex rows for truecolor TUI preview."""
+    if flags.get("project"):
+        apply_project(flags["project"])
+    if flags.get("title"):
+        globals()["TITLE"] = flags["title"]
+    if flags.get("tagline"):
+        globals()["TAGLINE"] = flags["tagline"]
+    t = float(flags.get("t", "0") or 0)
+    cols = max(8, min(200, int(flags.get("cols", "60") or 60)))
+    rows = max(3, min(80, int(flags.get("rows", "12") or 12)))
+    img = render_frame(max(0.0, min(DUR - 0.001, t)))
+    small = img.resize((cols, rows * 2), Image.LANCZOS)
+    px = small.load()
+    top_rows, bot_rows = [], []
+    for ry in range(rows):
+        tr, br = [], []
+        y0 = ry * 2
+        y1 = y0 + 1
+        for x in range(cols):
+            r0, g0, b0 = px[x, y0]
+            r1, g1, b1 = px[x, y1]
+            tr.append(f"{r0:02x}{g0:02x}{b0:02x}")
+            br.append(f"{r1:02x}{g1:02x}{b1:02x}")
+        top_rows.append("".join(tr))
+        bot_rows.append("".join(br))
+    print(json.dumps({"ok": True, "w": cols, "h": rows, "t": round(t, 3), "top": top_rows, "bot": bot_rows}))
+
 def parse_flags(argv):
     flags = {}
     for a in argv:
@@ -759,9 +890,17 @@ if __name__ == "__main__":
     if cmd == "video":
         mode_video(sys.argv[2], parse_flags(sys.argv[3:]))
     elif cmd == "sfx":
+        fl = parse_flags(sys.argv[3:])
+        if fl.get("project"):
+            apply_project(fl["project"])
         mode_sfx(sys.argv[2])
     elif cmd == "schedule":
+        fl = parse_flags(sys.argv[2:])
+        if fl.get("project"):
+            apply_project(fl["project"])
         print(json.dumps(schedule()))
+    elif cmd == "preview":
+        mode_preview(parse_flags(sys.argv[2:]))
     else:
-        print("usage: explainer-render.py video <out.mp4> [--title=..] [--tagline=..] | sfx <dir> | schedule")
+        print("usage: explainer-render.py video <out.mp4> [--project=..] [--title=..] [--tagline=..] | sfx <dir> [--project=..] | schedule [--project=..] | preview --t=.. [--cols=.. --rows=.. --project=..]")
         sys.exit(2)

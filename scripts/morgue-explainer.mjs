@@ -55,10 +55,31 @@ function pickMusic() {
   return "";
 }
 
-function schedule() {
-  const r = sh("python3", [PY, "schedule"], { timeout: 30000 });
+function schedule(projectPath) {
+  const args = [PY, "schedule"];
+  if (projectPath) args.push("--project=" + projectPath);
+  const r = sh("python3", args, { timeout: 30000 });
   if (!r.ok) return [];
   try { return JSON.parse(r.out.trim()); } catch { return []; }
+}
+
+function loadProjectFile(projectPath) {
+  try {
+    const j = JSON.parse(fs.readFileSync(projectPath, "utf8"));
+    return j && typeof j === "object" ? j : null;
+  } catch { return null; }
+}
+
+function resolveMusic(name) {
+  if (!name) return "";
+  if (path.isAbsolute(name) && fs.existsSync(name)) return name;
+  const inSfx = path.join(SFX_DIR, path.basename(String(name)));
+  if (fs.existsSync(inSfx)) return inSfx;
+  try {
+    const hit = fs.readdirSync(SFX_DIR).find((f) => f === String(name) || f === path.basename(String(name)));
+    if (hit) return path.join(SFX_DIR, hit);
+  } catch {}
+  return "";
 }
 
 // Fit voiceover inside the 30s timeline by light atempo if it ran long.
@@ -77,22 +98,28 @@ function fitVoice(src, dst, maxSec) {
 export async function build(opts = {}) {
   ensure();
   const o = opts || {};
+  const proj = o.project || (o.projectPath ? loadProjectFile(o.projectPath) : null);
   const video = path.join(DIR, "explainer-video.mp4");
   const voiceRaw = path.join(DIR, "voiceover-raw.wav");
   const voice = path.join(DIR, "voiceover-fit.wav");
   const sfxMix = path.join(DIR, "sfx", "sfx-mix.wav");
   const out = o.out || path.join(DIR, "morgue-explainer-30s.mp4");
-  const music = o.music || pickMusic();
+  const title = o.title || (proj && proj.title) || "MORGUE";
+  const tagline = o.tagline || (proj && proj.tagline) || "WHERE DEAD CODE WAKES UP";
+  const musicCand = o.music || (proj && proj.music) || "";
+  const music = (musicCand && resolveMusic(musicCand)) || pickMusic();
 
-  const ev = schedule();
+  const ev = schedule(o.projectPath || "");
   if (!ev.length) return { ok: false, error: "sfx schedule unavailable" };
 
   // 1. synthesize distinct SFX + full-length SFX mix
-  let r = sh("python3", [PY, "sfx", path.join(DIR, "sfx")], { timeout: 120000 });
+  const sfxArgs = [PY, "sfx", path.join(DIR, "sfx")];
+  if (o.projectPath) sfxArgs.push("--project=" + o.projectPath);
+  let r = sh("python3", sfxArgs, { timeout: 120000 });
   if (!r.ok) return { ok: false, error: "sfx synth failed: " + r.out.slice(0, 300) };
 
   // 2. voiceover via Gemini TTS (reuse demo pipeline key handling)
-  const vo = o.voiceText || VO_DEFAULT;
+  const vo = o.voiceText || (proj && proj.voiceText) || VO_DEFAULT;
   let ttsRes;
   if (o.voice && fs.existsSync(o.voice)) {
     ttsRes = { ok: true, file: o.voice };
@@ -105,8 +132,9 @@ export async function build(opts = {}) {
 
   // 3. animated frames -> video-only mp4 (optional custom title/tagline)
   const vArgs = [PY, "video", video];
-  if (o.title) vArgs.push("--title=" + String(o.title));
-  if (o.tagline) vArgs.push("--tagline=" + String(o.tagline));
+  if (o.projectPath) vArgs.push("--project=" + o.projectPath);
+  if (title) vArgs.push("--title=" + String(title));
+  if (tagline) vArgs.push("--tagline=" + String(tagline));
   r = sh("python3", vArgs, { timeout: 600000 });
   if (!r.ok) return { ok: false, error: "render failed: " + r.out.slice(-400) };
 
@@ -141,8 +169,9 @@ export async function build(opts = {}) {
     sfxTypes: [...new Set(ev.map((e) => e[1]))],
     music: path.basename(music),
     scenes: 6,
-    title: o.title || "MORGUE",
-    tagline: o.tagline || "WHERE DEAD CODE WAKES UP",
+    title,
+    tagline,
+    project: o.projectPath || null,
   };
 }
 

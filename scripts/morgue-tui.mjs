@@ -344,6 +344,12 @@ function note(text, ms) {
   invalidate();
 }
 function invalidate() { state.dirty = true; }
+function scrollTranscript(delta) {
+  const step = Math.max(1, Math.floor((state.rows - 12) / 2));
+  if (delta > 0) state.scroll += step * Math.max(1, Math.round(delta / step));
+  else state.scroll = Math.max(0, state.scroll + delta);
+  invalidate();
+}
 
 function activeSlot() { return SLOTS[state.slotIdx] || SLOTS[0]; }
 function activeMode() { return MODES[state.modeIdx] || MODES[0]; }
@@ -373,12 +379,12 @@ function leaveTui() {
   state.suspended = true;
   prevFrame = [];
   try { if (process.stdin.isTTY && process.stdin.isRaw) process.stdin.setRawMode(false); } catch {}
-  try { process.stdout.write("\x1b[?2004l\x1b[?7h\x1b[?25h\x1b[?1049l\x1b[0m"); } catch {}
+  try { process.stdout.write("\x1b[?1000l\x1b[?1006l\x1b[?2004l\x1b[?7h\x1b[?25h\x1b[?1049l\x1b[0m"); } catch {}
 }
 function enterTui() {
   state.suspended = false;
   prevFrame = [];
-  try { process.stdout.write("\x1b[?1049h\x1b[?25l\x1b[?7l\x1b[?2004h\x1b[2J\x1b[H"); } catch {}
+  try { process.stdout.write("\x1b[?1049h\x1b[?25l\x1b[?7l\x1b[?2004h\x1b[?1000h\x1b[?1006h\x1b[2J\x1b[H"); } catch {}
   try { if (process.stdin.isTTY) process.stdin.setRawMode(true); } catch {}
   state.forceFull = true;
   invalidate();
@@ -577,7 +583,7 @@ const COMMANDS = [
   { name: "compare",     args: "<prompt>",      desc: "Compare model outputs" },
   { name: "cost",        args: "",              desc: "Token and cost breakdown" },
   { name: "record",       args: "[start|stop|reel|send|status|list]", desc: "Screen record + Telegram video" },
-  { name: "studio",       args: "[style|explain|cine|send|list|status]", desc: "Cinema Studio — animated explainer + cinematic edit" },
+  { name: "studio",       args: "[editor|style|explain|cine|send|list|status]", desc: "Cinema Studio — interactive editor + animated explainer + cinematic edit" },
   { name: "egress",       args: "[status|rotate|on]", desc: "Hidden egress — WARP proxy status + rotate exit" },
   { name: "export-session", args: "",           desc: "Export complete session" },
   { name: "repair",      args: "",              desc: "Repair MORGUE installation" },
@@ -586,7 +592,7 @@ const COMMANDS = [
   { name: "restart",     args: "",              desc: "Restart the engine service" },
   { name: "connect",     args: "",              desc: "Engine link and capability status" },
   { name: "pair",        args: "",              desc: "Pair device links" },
-  { name: "update",      args: "",              desc: "Pull latest repo and update MORGUE" },
+  { name: "update",      args: "",              desc: "Pull latest repo + sync all modules (also: m update)" },
   { name: "highlights",  args: "",              desc: "Show release highlights" },
   { name: "variants",    args: "",              desc: "Model variants" },
   { name: "worktrees",   args: "",              desc: "Manage git worktrees" },
@@ -1378,13 +1384,625 @@ function commandEgress(arg) {
   return plErr("usage: /egress status | rotate | on");
 }
 
+// ---------------------------------------------------- studio editor UI ---
+const ansiCache = new Map();
+function hexRgb(hex) {
+  const h = String(hex || "").replace("#", "");
+  if (!/^[0-9a-fA-F]{6}$/.test(h)) return [200, 200, 200];
+  return [parseInt(h.slice(0, 2), 16), parseInt(h.slice(2, 4), 16), parseInt(h.slice(4, 6), 16)];
+}
+function rgbHex(arr) {
+  const c = Array.isArray(arr) ? arr : [10, 10, 12];
+  return c.map((n) => Math.max(0, Math.min(255, n | 0)).toString(16).padStart(2, "0")).join("");
+}
+function ansiHex(fgHex, bgHex, attr) {
+  const key = String(fgHex || "") + "|" + String(bgHex || "") + "|" + (attr || "");
+  let v = ansiCache.get(key);
+  if (v) return v;
+  let codes = "0";
+  if (fgHex) { const [r, g, b] = hexRgb(fgHex); codes += ";38;2;" + r + ";" + g + ";" + b; }
+  if (bgHex) { const [r, g, b] = hexRgb(bgHex); codes += ";48;2;" + r + ";" + g + ";" + b; }
+  for (const a of String(attr || "")) {
+    if (a === "b") codes += ";1";
+    else if (a === "i") codes += ";3";
+    else if (a === "u") codes += ";4";
+  }
+  v = ESC + codes + "m";
+  if (ansiCache.size > 20000) ansiCache.clear();
+  ansiCache.set(key, v);
+  return v;
+}
+function themeHex(key) { return rgbHex(T[key] || T.obs2); }
+const pvStyleCache = new Map();
+function previewCellStyle(top, bot) {
+  const key = top + bot;
+  let v = pvStyleCache.get(key);
+  if (v) return v;
+  const tr = parseInt(top.slice(0, 2), 16), tg = parseInt(top.slice(2, 4), 16), tb = parseInt(top.slice(4, 6), 16);
+  const br = parseInt(bot.slice(0, 2), 16), bg = parseInt(bot.slice(2, 4), 16), bb = parseInt(bot.slice(4, 6), 16);
+  v = ESC + "0;38;2;" + tr + ";" + tg + ";" + tb + ";48;2;" + br + ";" + bg + ";" + bb + "m";
+  if (pvStyleCache.size > 40000) pvStyleCache.clear();
+  pvStyleCache.set(key, v);
+  return v;
+}
+
+function studioLayout(cols, rows) {
+  const leftW = Math.max(12, Math.min(26, Math.floor(cols * 0.22)));
+  const rightW = Math.max(16, Math.min(34, Math.floor(cols * 0.27)));
+  const centerW = Math.max(10, cols - leftW - rightW);
+  const timelineH = 6;
+  const bodyH = Math.max(6, rows - 1 - timelineH);
+  return { leftW, rightW, centerW, bodyH, timelineH };
+}
+function studioPreviewDims(cols, rows) {
+  const L = studioLayout(cols, rows);
+  const w = Math.max(12, Math.min(L.centerW - 2, 76));
+  const avail = Math.max(3, L.bodyH - 3);
+  const aspect = Math.max(3, Math.round((w * 9) / 32));
+  return { w, h: Math.max(3, Math.min(avail, aspect, 30)) };
+}
+function studioSceneAt(proj, t) {
+  const scenes = (proj && proj.scenes) || [];
+  for (let i = 0; i < scenes.length; i++) {
+    const sc = scenes[i];
+    if (t >= sc.start && (t < sc.end || (i === scenes.length - 1 && t <= sc.end))) return i;
+  }
+  return Math.max(0, scenes.length - 1);
+}
+function studioSceneSfxCount(events, sc) {
+  let n = 0;
+  for (const ev of events || []) {
+    const t = Number(ev[0]);
+    if (t >= sc.start && (t < sc.end || (sc.end >= ST.style().duration && t <= sc.end))) n++;
+  }
+  return n;
+}
+function studioFields(ov) {
+  const p = ov.project;
+  const sc = p.scenes[ov.sceneIdx] || p.scenes[0];
+  const v = String(p.voiceText || "");
+  const vShort = v.length > 46 ? v.slice(0, 43) + "…" : v;
+  return [
+    { key: "title", label: "TITLE", value: p.title, raw: p.title, editable: true },
+    { key: "tagline", label: "TAGLINE", value: p.tagline, raw: p.tagline, editable: true },
+    { key: "music", label: "MUSIC", value: p.music || "(none)", raw: p.music || "", editable: true },
+    { key: "voiceText", label: "VOICE", value: vShort || "(none)", raw: v, editable: true, long: true },
+    { key: "sceneName", label: "SCENE", value: sc.name, raw: sc.name, editable: true, scene: true, f: "name" },
+    { key: "sceneTitle", label: "HEADLINE", value: sc.title || "(auto)", raw: sc.title || "", editable: true, scene: true, f: "title" },
+    { key: "sceneSub", label: "SUBTITLE", value: sc.subtitle || "(none)", raw: sc.subtitle || "", editable: true, scene: true, f: "subtitle" },
+    { key: "accent", label: "ACCENT", value: sc.accent, raw: sc.accent, editable: true, scene: true, f: "accent" },
+    { key: "gain", label: "SFX GAIN", value: Number(sc.gain).toFixed(2) + "x", raw: Number(sc.gain).toFixed(2), editable: true, scene: true, f: "gain" },
+    { key: "mute", label: "SFX MUTE", value: sc.mute ? "on (silent)" : "off", raw: sc.mute, editable: true, scene: true, f: "mute", toggle: true },
+  ];
+}
+
+function studioRefreshWave(ov) {
+  try { ov.events = ST.scheduleFor(ov.project); } catch { ov.events = []; }
+  ov.waveform = ST.waveform(ov.events, ov.project, 64);
+}
+function studioQueuePreview(ov) {
+  if (!ov || ov.closed) return;
+  const dims = studioPreviewDims(state.cols, state.rows);
+  ov.previewWant = { t: Math.max(0, Math.min(29.95, ov.playhead)), w: dims.w, h: dims.h };
+  if (ov.previewBusy) return;
+  studioStartPreview(ov);
+}
+function studioStartPreview(ov) {
+  if (ov.closed) return;
+  const want = ov.previewWant;
+  if (!want) return;
+  ov.previewBusy = true;
+  const gen = ++ov.previewGen;
+  ST.previewAsync(ov.project, want.t, want.w, want.h, (err, data) => {
+    ov.previewBusy = false;
+    if (ov.closed || state.overlay !== ov) return;
+    if (gen === ov.previewGen || true) {
+      if (!err && data) {
+        ov.preview = data;
+        ov.previewAt = want.t;
+        ov.previewW = want.w;
+        ov.previewH = want.h;
+        ov.previewError = "";
+      } else {
+        ov.previewError = err ? String(err.message || err).slice(0, 120) : "preview failed";
+      }
+      invalidate();
+    }
+    const next = ov.previewWant;
+    if (next && (!ov.preview || Math.abs(next.t - (ov.previewAt == null ? -99 : ov.previewAt)) > 0.002 || next.w !== ov.previewW || next.h !== ov.previewH)) {
+      studioStartPreview(ov);
+    }
+  });
+}
+function studioSetStatus(ov, msg) {
+  ov.status = String(msg || "");
+  invalidate();
+}
+function studioSaveRefresh(ov, withPreview, msg) {
+  try { ST.saveProject(ov.project); } catch {}
+  studioRefreshWave(ov);
+  if (withPreview) studioQueuePreview(ov);
+  if (msg) ov.status = msg;
+  invalidate();
+}
+function studioClose(ov) {
+  if (!ov) return;
+  ov.closed = true;
+  if (ov.playTimer) { clearInterval(ov.playTimer); ov.playTimer = null; }
+  if (ov.pollTimer) { clearInterval(ov.pollTimer); ov.pollTimer = null; }
+  ov.playing = false;
+  if (state.overlay === ov) state.overlay = null;
+  invalidate();
+}
+function studioTogglePlay(ov) {
+  ov.playing = !ov.playing;
+  if (ov.playing) {
+    if (ov.playhead >= 29.85) ov.playhead = 0;
+    if (ov.playTimer) clearInterval(ov.playTimer);
+    ov.playTimer = setInterval(() => {
+      if (ov.closed || state.overlay !== ov) { clearInterval(ov.playTimer); ov.playTimer = null; return; }
+      ov.playhead = Math.round((ov.playhead + 0.22) * 1000) / 1000;
+      if (ov.playhead >= 30) { ov.playhead = 0; }
+      studioQueuePreview(ov);
+      invalidate();
+    }, 190);
+    ov.status = "playing preview — Space pauses";
+  } else {
+    if (ov.playTimer) { clearInterval(ov.playTimer); ov.playTimer = null; }
+    ov.status = "paused";
+  }
+  invalidate();
+}
+function studioStartPoll(ov) {
+  if (ov.pollTimer) clearInterval(ov.pollTimer);
+  ov.pollTimer = setInterval(() => {
+    if (ov.closed || state.overlay !== ov) { clearInterval(ov.pollTimer); ov.pollTimer = null; return; }
+    let j = null;
+    try { j = ST.jobStatus(); } catch {}
+    const sig = j ? (j.status + "|" + (j.out || "") + "|" + (j.error || "") + "|" + (j.endedAt || "")) : "none";
+    if (sig !== ov.jobSig) {
+      ov.jobSig = sig;
+      ov.job = j;
+      if (j && j.status === "done") ov.status = "render complete → " + path.basename(j.out || "studio-explainer.mp4") + " · t sends to Telegram";
+      else if (j && j.status === "failed") ov.status = "render failed: " + String(j.error || "unknown").slice(0, 80);
+      invalidate();
+    }
+  }, 1400);
+}
+function openStudioEditor() {
+  const proj = ST.loadProject();
+  try { ST.saveProject(proj); } catch {}
+  const ov = {
+    kind: "studio",
+    project: proj,
+    sceneIdx: 0,
+    fieldIdx: 0,
+    playhead: 1.1,
+    playing: false,
+    playTimer: null,
+    pollTimer: null,
+    editing: null,
+    sfxMode: false,
+    sfxIdx: 0,
+    preview: null,
+    previewAt: null,
+    previewW: 0,
+    previewH: 0,
+    previewBusy: false,
+    previewGen: 0,
+    previewWant: null,
+    previewError: "",
+    events: [],
+    waveform: [],
+    job: null,
+    jobSig: "",
+    status: "ready — Space play · ←/→ seek · ↑↓ scene · Tab fields · e edit · s sfx · r render · t send · q close",
+    closed: false,
+  };
+  studioRefreshWave(ov);
+  try { ov.job = ST.jobStatus(); ov.jobSig = ov.job ? (ov.job.status + "|" + (ov.job.out || "") + "|" + (ov.job.error || "") + "|" + (ov.job.endedAt || "")) : "none"; } catch {}
+  state.overlay = ov;
+  studioStartPoll(ov);
+  studioQueuePreview(ov);
+  invalidate();
+  return ov;
+}
+
+function studioStartEdit(ov) {
+  const fields = studioFields(ov);
+  const fd = fields[Math.max(0, Math.min(ov.fieldIdx, fields.length - 1))];
+  if (!fd) return;
+  if (fd.toggle) {
+    const sc = ov.project.scenes[ov.sceneIdx];
+    sc.mute = !sc.mute;
+    studioSaveRefresh(ov, true, "scene " + (ov.sceneIdx + 1) + " sfx " + (sc.mute ? "muted" : "unmuted"));
+    return;
+  }
+  let val = fd.raw == null ? "" : String(fd.raw);
+  if (fd.f === "gain") val = Number(fd.raw).toFixed(2);
+  ov.editing = { fieldIdx: ov.fieldIdx, value: val, orig: val };
+  ov.status = "editing " + fd.label + " — Enter commit · Esc cancel";
+  invalidate();
+}
+function studioCommitEdit(ov) {
+  const ed = ov.editing;
+  ov.editing = null;
+  if (!ed) return;
+  const fd = studioFields(ov)[ed.fieldIdx];
+  if (!fd) return;
+  const val = ed.value;
+  if (fd.f === "gain") {
+    const n = parseFloat(val);
+    if (!Number.isFinite(n)) { ov.status = "gain must be a number 0–2"; invalidate(); return; }
+    ST.setSceneField(ov.project, ov.sceneIdx, "gain", n);
+  } else if (fd.f === "accent") {
+    let v = val.trim(); if (!v.startsWith("#")) v = "#" + v;
+    if (!/^#[0-9a-fA-F]{6}$/.test(v)) { ov.status = "accent needs #rrggbb hex"; invalidate(); return; }
+    ST.setSceneField(ov.project, ov.sceneIdx, "accent", v);
+  } else if (fd.scene) {
+    ST.setSceneField(ov.project, ov.sceneIdx, fd.f, val);
+  } else {
+    ST.setProjectField(ov.project, fd.key, val);
+  }
+  studioSaveRefresh(ov, true, fd.label.toLowerCase() + " updated");
+}
+function studioSeek(ov, t) {
+  ov.playhead = Math.max(0, Math.min(29.95, Math.round(t * 1000) / 1000));
+  if (ov.playing) ov.playing = true;
+  studioQueuePreview(ov);
+  invalidate();
+}
+function studioSelectScene(ov, idx) {
+  const n = ov.project.scenes.length;
+  ov.sceneIdx = ((idx % n) + n) % n;
+  const sc = ov.project.scenes[ov.sceneIdx];
+  ov.playhead = Math.round((sc.start + Math.min(1.1, (sc.end - sc.start) * 0.38)) * 1000) / 1000;
+  ov.fieldIdx = 0;
+  ov.sfxMode = false;
+  ov.editing = null;
+  studioQueuePreview(ov);
+  invalidate();
+}
+function studioAdjustGain(ov, delta) {
+  const sc = ov.project.scenes[ov.sceneIdx];
+  sc.gain = Math.max(0, Math.min(2, Math.round((Number(sc.gain) + delta) * 100) / 100));
+  studioSaveRefresh(ov, false, "scene " + (ov.sceneIdx + 1) + " sfx gain " + sc.gain.toFixed(2) + "x");
+}
+function studioRender(ov) {
+  try { ST.saveProject(ov.project); } catch {}
+  const job = ST.startRender(ov.project);
+  ov.job = job;
+  ov.jobSig = "";
+  ov.status = job.status === "running" ? "render queued in background (~2.5 min) — close editor if you want, job keeps running" : "render failed to start: " + (job.error || "");
+  invalidate();
+}
+function studioSend(ov) {
+  let file = "";
+  try {
+    const l = ST.latest();
+    if (l && l.file) file = l.file;
+  } catch {}
+  if (!file) { ov.status = "no rendered file yet — press r to render first"; invalidate(); return; }
+  ov.status = "uploading " + path.basename(file) + " to Telegram…";
+  invalidate();
+  ST.send(file)
+    .then((r) => { if (ov.closed) return; ov.status = r.ok ? "sent to Telegram → message_id " + r.message_id : "send failed: " + (r.error || "unknown"); invalidate(); })
+    .catch((e) => { if (ov.closed) return; ov.status = "send failed: " + e.message; invalidate(); });
+}
+
+function handleStudioKey(ov, ev) {
+  if (ov.editing) {
+    const ed = ov.editing;
+    if (ev.name === "esc") { ov.editing = null; ov.status = "edit cancelled"; invalidate(); return; }
+    if (ev.name === "enter") { studioCommitEdit(ov); return; }
+    if (ev.name === "backspace") { ed.value = cpArr(ed.value).slice(0, -1).join(""); invalidate(); return; }
+    if (ev.name === "ctrl+u") { ed.value = ""; invalidate(); return; }
+    if (ev.name === "paste") { ed.value += String(ev.text || "").replace(/\r?\n/g, " "); invalidate(); return; }
+    if (ev.name === "char" && !ev.ctrl && !ev.alt) { ed.value += ev.ch; invalidate(); return; }
+    return;
+  }
+  if (ov.sfxMode) {
+    const types = ST.style().sfxTypes;
+    const n = types.length;
+    if (ev.name === "esc" || ev.name === "enter") { ov.sfxMode = false; studioSaveRefresh(ov, false, "sfx updated"); return; }
+    if (ev.name === "up" || ev.name === "wheelup") { ov.sfxIdx = (ov.sfxIdx + n - 1) % n; invalidate(); return; }
+    if (ev.name === "down" || ev.name === "wheeldown" || ev.name === "tab") { ov.sfxIdx = (ov.sfxIdx + 1) % n; invalidate(); return; }
+    if (ev.name === "char" && ev.ch === " ") {
+      const type = types[ov.sfxIdx];
+      const on = ST.toggleSfxType(ov.project, ov.sceneIdx, type);
+      studioSaveRefresh(ov, false, "scene " + (ov.sceneIdx + 1) + " " + type + " → " + (on ? "on" : "muted"));
+      return;
+    }
+    return;
+  }
+  const fields = studioFields(ov);
+  if (ev.name === "q" || (ev.name === "char" && ev.ch === "q" && !ev.ctrl && !ev.alt)) {
+    try { ST.saveProject(ov.project); } catch {}
+    studioClose(ov);
+    return;
+  }
+  if (ev.name === "esc") {
+    try { ST.saveProject(ov.project); } catch {}
+    studioClose(ov);
+    return;
+  }
+  if (ev.name === "wheelup") { studioSeek(ov, ov.playhead - 0.5); return; }
+  if (ev.name === "wheeldown") { studioSeek(ov, ov.playhead + 0.5); return; }
+  if (ev.name === "left") { studioSeek(ov, ov.playhead - 0.25); return; }
+  if (ev.name === "right") { studioSeek(ov, ov.playhead + 0.25); return; }
+  if (ev.name === "pgup") { studioSeek(ov, ov.playhead - 1); return; }
+  if (ev.name === "pgdn") { studioSeek(ov, ov.playhead + 1); return; }
+  if (ev.name === "home") { studioSeek(ov, 0); return; }
+  if (ev.name === "end") { studioSeek(ov, 29.95); return; }
+  if (ev.name === "up") { studioSelectScene(ov, ov.sceneIdx - 1); return; }
+  if (ev.name === "down") { studioSelectScene(ov, ov.sceneIdx + 1); return; }
+  if (ev.name === "tab" || ev.name === "shift+tab") {
+    const n = fields.length;
+    ov.fieldIdx = (ov.fieldIdx + (ev.name === "shift+tab" ? -1 : 1) + n) % n;
+    invalidate();
+    return;
+  }
+  if (ev.name === "char") {
+    const ch = ev.ch;
+    if (ch >= "1" && ch <= "6") { studioSelectScene(ov, Number(ch) - 1); return; }
+    if (ch === " ") { studioTogglePlay(ov); return; }
+    if (ch === "e" || ch === "\r") { studioStartEdit(ov); return; }
+    if (ch === "m") {
+      const sc = ov.project.scenes[ov.sceneIdx];
+      sc.mute = !sc.mute;
+      studioSaveRefresh(ov, true, "scene " + (ov.sceneIdx + 1) + " sfx " + (sc.mute ? "muted" : "unmuted"));
+      return;
+    }
+    if (ch === "+" || ch === "=") { studioAdjustGain(ov, 0.1); return; }
+    if (ch === "-" || ch === "_") { studioAdjustGain(ov, -0.1); return; }
+    if (ch === "a") {
+      const a = ST.cycleAccent(ov.project, ov.sceneIdx);
+      studioSaveRefresh(ov, true, "scene " + (ov.sceneIdx + 1) + " accent " + a);
+      return;
+    }
+    if (ch === "s") { ov.sfxMode = true; ov.sfxIdx = 0; ov.status = "sfx picker — Space toggles · Enter/Esc back"; invalidate(); return; }
+    if (ch === "r") { studioRender(ov); return; }
+    if (ch === "t") { studioSend(ov); return; }
+    if (ch === "w") { try { ST.saveProject(ov.project); } catch {} ov.status = "project saved → " + path.basename(ST.PROJECT_FILE); invalidate(); return; }
+    return;
+  }
+  if (ev.name === "enter") { studioStartEdit(ov); return; }
+}
+
+function drawStudioOverlay(g, cols, rows, ov) {
+  const L = studioLayout(cols, rows);
+  g.fill(0, 0, cols, rows, T.s("dim", "obs"));
+  g.fill(0, 0, cols, 1, T.s("dim", "obs2"));
+  g.put(1, 0, clipPlain("▰ CINEMA STUDIO — EDITOR", Math.max(10, cols - 2)), T.s("accent", "obs2", "b"));
+  const hdrR = "project.json · " + (ov.project.title || "MORGUE") + " · 30.0s · 6 scenes · 12 sfx";
+  if (strWidth(hdrR) < cols - 28) g.put(cols - strWidth(hdrR) - 2, 0, hdrR, T.s("muted", "obs2"));
+  const bodyY = 1;
+  const sc = ov.project.scenes[ov.sceneIdx] || ov.project.scenes[0];
+
+  // left: layers / scenes
+  drawPanel(g, 0, bodyY, L.leftW, L.bodyH, {
+    title: "LAYERS · SCENES", right: (ov.sceneIdx + 1) + "/" + ov.project.scenes.length,
+    bottomLeft: "↑↓ scene · 1-6 jump", accent: true,
+  });
+  const listW = L.leftW - 2;
+  const listH = L.bodyH - 2;
+  const compact = listH < 14;
+  const perScene = compact ? 1 : 2;
+  const visibleScenes = Math.max(1, Math.floor(listH / perScene));
+  let sStart = 0;
+  if (ov.sceneIdx >= sStart + visibleScenes) sStart = ov.sceneIdx - visibleScenes + 1;
+  for (let r = 0; r < visibleScenes; r++) {
+    const idx = sStart + r;
+    const scene = ov.project.scenes[idx];
+    if (!scene) break;
+    const sel = idx === ov.sceneIdx;
+    const rowY = bodyY + 1 + r * perScene;
+    const nSfx = studioSceneSfxCount(ov.events, scene);
+    if (compact) {
+      const label = (sel ? "▸" : " ") + (idx + 1) + " " + scene.name;
+      const spans = padSpans([span(clipPlain(label, listW - 2), sel ? "white" : "bone", sel ? "accent" : "obs2", sel ? "b" : "")], listW, T.s(sel ? "white" : "dim", sel ? "accent" : "obs2"));
+      drawSpans(g, 1, rowY, spans, listW);
+    } else {
+      const label = (sel ? "▸ " : "  ") + (idx + 1) + " " + scene.name;
+      const wTag = (scene.end - scene.start).toFixed(1) + "s";
+      const room = Math.max(4, listW - strWidth(wTag) - 1);
+      const line1 = padSpans([
+        span(clipPlain(label, room), sel ? "white" : "bone", sel ? "accent" : "obs2", sel ? "b" : ""),
+        span(" " + wTag, sel ? "white" : "faint", sel ? "accent" : "obs2"),
+      ], listW, T.s(sel ? "white" : "dim", sel ? "accent" : "obs2"));
+      drawSpans(g, 1, rowY, line1, listW);
+      const meta = "  " + scene.start.toFixed(1) + "–" + scene.end.toFixed(1) + " " + nSfx + "sfx " + Number(scene.gain).toFixed(1) + "x" + (scene.mute ? " MUTE" : "");
+      g.put(1, rowY + 1, clipPlain(meta, listW), T.s(scene.mute ? "warn" : "muted", "obs2"), listW);
+    }
+  }
+
+  // center: live preview
+  drawPanel(g, L.leftW, bodyY, L.centerW, L.bodyH, {
+    title: "LIVE PREVIEW", right: ov.playhead.toFixed(2) + "s · " + sc.name,
+    bottomLeft: ov.playing ? "▶ playing — Space pause · ←/→ seek · Tab field · e edit" : "■ paused — Space play · ←/→ seek · Tab field · e edit",
+    accent: true,
+  });
+  const ciX = L.leftW + 1;
+  const ciY = bodyY + 1;
+  const ciW = L.centerW - 2;
+  const ciH = L.bodyH - 2;
+  const dims = studioPreviewDims(cols, rows);
+  const pw = dims.w, ph = dims.h;
+  const px = ciX + Math.max(0, Math.floor((ciW - pw) / 2));
+  const py = ciY + Math.max(0, Math.floor((ciH - 1 - ph) / 2));
+  if (ov.preview && ov.preview.w === pw && ov.preview.h === ph) {
+    const top = ov.preview.top || [];
+    const bot = ov.preview.bot || [];
+    for (let r = 0; r < ph; r++) {
+      const trow = top[r] || "";
+      const brow = bot[r] || "";
+      for (let c = 0; c < pw; c++) {
+        const th = trow.substr(c * 6, 6);
+        const bh = brow.substr(c * 6, 6);
+        if (th.length === 6 && bh.length === 6) g.set(px + c, py + r, "▀", previewCellStyle(th, bh));
+      }
+    }
+  } else {
+    const msg = ov.previewError ? "preview error: " + ov.previewError : "rendering preview frame at " + ov.playhead.toFixed(2) + "s…";
+    g.put(ciX + Math.max(0, Math.floor((ciW - strWidth(msg)) / 2)), ciY + Math.floor(ciH / 2), clipPlain(msg, ciW), T.s("muted", "obs2", "i"), ciW);
+  }
+  const infoRow = bodyY + L.bodyH - 2;
+  const scHead = sc.title || ov.project.title || "MORGUE";
+  const info = "scene " + (ov.sceneIdx + 1) + "/" + ov.project.scenes.length + " · " + scHead + " · " + sc.start.toFixed(1) + "–" + sc.end.toFixed(1) + "s · accent " + sc.accent + " · " + studioSceneSfxCount(ov.events, sc) + " sfx";
+  g.put(ciX, infoRow, clipPlain(info, ciW), T.s("faint", "obs2"), ciW);
+
+  // right: inspector
+  const rx = L.leftW + L.centerW;
+  drawPanel(g, rx, bodyY, L.rightW, L.bodyH, {
+    title: "INSPECTOR", right: "Tab fields",
+    bottomLeft: "e edit · m mute · a accent · s sfx", accent: true,
+  });
+  const fields = studioFields(ov);
+  const inspW = L.rightW - 2;
+  const inspH = L.bodyH - 2;
+  let fStart = 0;
+  if (ov.fieldIdx >= inspH) fStart = ov.fieldIdx - inspH + 1;
+  for (let r = 0; r < inspH; r++) {
+    const fi = fStart + r;
+    const fd = fields[fi];
+    if (!fd) break;
+    const sel = fi === ov.fieldIdx;
+    const editing = !!(ov.editing && ov.editing.fieldIdx === fi);
+    const valRaw = editing ? (ov.editing.value + "▏") : String(fd.value);
+    const label = (sel ? "▸ " : "  ") + fd.label.padEnd(9);
+    const room = Math.max(4, inspW - strWidth(label));
+    const bg = sel ? "accent" : "obs2";
+    const fg = sel ? "white" : (editing ? "bone" : "dim");
+    const valFg = sel ? "white" : (editing ? "bone" : "bone");
+    const spans = padSpans([
+      span(clipPlain(label, inspW), fg, bg, sel ? "b" : ""),
+      span(clipPlain(valRaw, room), valFg, bg, editing ? "i" : ""),
+    ], inspW, T.s(fg, bg));
+    drawSpans(g, rx + 1, bodyY + 1 + r, spans, inspW);
+  }
+  if (inspH > fields.length + 1) {
+    const hintY = bodyY + 1 + fields.length + 1;
+    g.put(rx + 1, hintY, clipPlain("Enter/e edit · Space play · r render queue", inspW), T.s("faint", "obs2", "i"), inspW);
+    if (inspH > fields.length + 3) {
+      g.put(rx + 1, hintY + 1, clipPlain("Render jobs run in background.", inspW), T.s("faint", "obs2"), inspW);
+      g.put(rx + 1, hintY + 2, clipPlain("Edits auto-save to project.json.", inspW), T.s("faint", "obs2"), inspW);
+    }
+  }
+
+  // bottom: timeline + waveform + ruler
+  const ty = bodyY + L.bodyH;
+  const jobTxt = ov.job ? (ov.job.status === "running" ? "render running…" : ov.job.status === "done" ? "render done" : "render failed") : "not rendered";
+  const statusTxt = jobTxt + (ov.status ? " · " + ov.status : "");
+  const hintL = "Space play · r render · t send · w save · q close";
+  const hintRoom = Math.max(8, cols - strWidth(hintL) - 5);
+  drawPanel(g, 0, ty, cols, L.timelineH, {
+    title: "TIMELINE · SFX WAVEFORM",
+    right: ov.events.length + " events · " + new Set(ov.events.map((e) => e[1])).size + " types",
+    bottomLeft: hintL,
+    bottomRight: clipPlain(statusTxt, hintRoom),
+    accent: true,
+  });
+  const tx = 1;
+  const tw = Math.max(8, cols - 2);
+  const total = 30;
+  const bgHex = themeHex("obs2");
+  // scene block band
+  const blockY = ty + 1;
+  for (let i = 0; i < ov.project.scenes.length; i++) {
+    const scene = ov.project.scenes[i];
+    const x0 = tx + Math.round((scene.start / total) * tw);
+    const x1 = tx + Math.round((scene.end / total) * tw);
+    const w = Math.max(1, x1 - x0);
+    const accent = scene.accent || (T.raw && rgbHex(T.accent));
+    g.put(x0, blockY, "█".repeat(w), ansiHex(accent, bgHex, "b"), w);
+    if (w >= 4) {
+      const label = " " + (i === ov.sceneIdx ? "▸" : "") + (i + 1) + " " + scene.name.toUpperCase();
+      g.put(x0, blockY, clipPlain(label, w, ""), ansiHex(themeHex("obs"), accent, "b"), w);
+    }
+  }
+  // sfx waveform
+  const waveY = ty + 2;
+  const blocks = " ▁▂▃▄▅▆▇█";
+  const wf = ov.waveform || [];
+  for (let c = 0; c < tw; c++) {
+    const t = ((c + 0.5) / tw) * total;
+    const pos = wf.length ? (c / Math.max(1, tw - 1)) * (wf.length - 1) : 0;
+    const lo = Math.floor(pos), hi = Math.min(wf.length - 1, lo + 1);
+    const fr = pos - lo;
+    const v = wf.length ? ((wf[lo] || 0) * (1 - fr) + (wf[hi] || 0) * fr) : 0;
+    const ch = blocks[Math.max(0, Math.min(8, Math.round(v * 8)))];
+    const si = studioSceneAt(ov.project, t);
+    const accent = (ov.project.scenes[si] && ov.project.scenes[si].accent) || "#c1121f";
+    g.set(tx + c, waveY, ch, ansiHex(accent, bgHex));
+  }
+  // ruler + playhead
+  const rulerY = ty + 3;
+  for (let c = 0; c < tw; c++) g.set(tx + c, rulerY, "·", T.s("faint", "obs2"));
+  for (const b of [0, 4.6, 9.8, 15, 20.2, 25.4]) {
+    const x = Math.min(tw - 1, Math.round((b / total) * tw));
+    g.set(tx + x, rulerY, "┃", T.s("line", "obs2"));
+  }
+  for (let sec = 0; sec <= 30; sec += 5) {
+    const x = Math.min(tw - 1, Math.round((sec / total) * tw));
+    const label = sec + "s";
+    if (x + label.length <= tw) g.put(tx + x, rulerY, label, T.s("muted", "obs2"));
+  }
+  const phx = Math.min(tw - 1, Math.round((ov.playhead / total) * tw));
+  g.set(tx + phx, rulerY, "◆", ansiHex(sc.accent, bgHex, "b"));
+  // detail row
+  const detailY = ty + 4;
+  const detail = ov.editing
+    ? "EDITING " + fields[ov.editing.fieldIdx].label + " · Enter commit · Esc cancel · Ctrl+U clear"
+    : "scene " + (ov.sceneIdx + 1) + " " + sc.name + " · " + sc.start.toFixed(1) + "–" + sc.end.toFixed(1) + "s · gain " + Number(sc.gain).toFixed(2) + "x" + (sc.mute ? " · muted" : "") + " · " + studioSceneSfxCount(ov.events, sc) + " sfx · playhead " + ov.playhead.toFixed(2) + "s" + (ov.playing ? " · ▶ PLAYING" : "");
+  g.put(1, detailY, clipPlain(detail, tw), T.s(ov.playing ? "accent" : "muted", "obs2"), tw);
+
+  // sfx picker modal
+  if (ov.sfxMode) {
+    const types = ST.style().sfxTypes;
+    const counts = ST.sfxCounts(ov.events, ov.project)[sc.id] || {};
+    const w = Math.min(Math.max(34, cols - 8), 60);
+    const maxH = Math.max(6, Math.min(rows - 4, 16));
+    const h = Math.min(maxH, types.length + 3);
+    const x = Math.floor((cols - w) / 2);
+    const y = Math.max(1, Math.floor((rows - h) / 2));
+    drawPanel(g, x, y, w, h, {
+      title: "SFX · SCENE " + (ov.sceneIdx + 1) + " " + sc.name.toUpperCase(),
+      right: "Space toggle",
+      bottomLeft: "↑↓ move · Space toggle · Enter/Esc done",
+      accent: true,
+    });
+    const innerW = w - 2;
+    const vis = Math.max(1, h - 2);
+    let sStart = 0;
+    if (ov.sfxIdx >= sStart + vis) sStart = ov.sfxIdx - vis + 1;
+    for (let r = 0; r < vis; r++) {
+      const i = sStart + r;
+      const type = types[i];
+      if (!type) break;
+      const sel = i === ov.sfxIdx;
+      const muted = Array.isArray(sc.mutedTypes) && sc.mutedTypes.includes(type);
+      const cnt = counts[type] != null ? counts[type] : 0;
+      const bg = sel ? "accent" : "obs2";
+      const fg = sel ? "white" : (muted ? "faint" : "bone");
+      const mark = muted ? "○ MUTED" : "● ON";
+      const line = (sel ? "▸ " : "  ") + type.padEnd(9) + " " + String(cnt).padStart(2) + " ev   " + mark;
+      const spans = padSpans([span(clipPlain(line, innerW), fg, bg, sel ? "b" : "")], innerW, T.s(fg, bg));
+      drawSpans(g, x + 1, y + 1 + r, spans, innerW);
+    }
+  }
+}
+
 // ------------------------------------------------------- cinema studio ---
 function commandStudio(arg) {
   const raw = String(arg || "").trim();
   const [subRaw, ...rest] = raw.split(/\s+/);
-  const sub = (subRaw || "style").toLowerCase();
+  const sub = (subRaw || "").toLowerCase();
   const restStr = rest.join(" ").trim();
-  if (!sub || sub === "style" || sub === "help" || sub === "open") {
+  if (!sub || sub === "edit" || sub === "editor" || sub === "open") {
+    openStudioEditor();
+    return;
+  }
+  if (sub === "style" || sub === "help") {
     return openPager("CINEMA STUDIO", ST.styleCard());
   }
   if (sub === "list" || sub === "renders") {
@@ -1448,7 +2066,7 @@ function commandStudio(arg) {
       .catch((e) => { plErr("studio cine failed: " + e.message); invalidate(); });
     return;
   }
-  return plErr("unknown studio sub — /studio style | explain [text] | cine <video> | send | list | status");
+  return plErr("unknown studio sub — /studio (editor) | style | explain [text] | cine <video> | send | list | status");
 }
 
 // ---------------------------------------------------- plugin ecosystem ---
@@ -3015,7 +3633,8 @@ function pairDevice() {
   openPager("PAIR DEVICE", out || "no pairing links returned");
 }
 
-function updateMorgue() {
+function updateMorgue(opts) {
+  const o = opts || {};
   const candidates = [
     process.env.MORGUE_SRC,
     path.join(os.homedir(), ".local/share/morgue-src"),
@@ -3031,11 +3650,29 @@ function updateMorgue() {
     try { fs.mkdirSync(path.dirname(src), { recursive: true }); } catch {}
     const clone = spawnSync("git", ["clone", "--depth", "1", "--branch", "main", "https://github.com/DFROXT/arcode-opensource.git", src], { encoding: "utf8", timeout: 120000 });
     if (clone.status !== 0) {
-      openPager("UPDATE", "Update failed — could not fetch the MORGUE repo.\n\n" + String(clone.stderr || clone.stdout || "git clone failed").slice(0, 1200));
+      const msg = "Update failed — could not fetch the MORGUE repo.\n\n" + String(clone.stderr || clone.stdout || "git clone failed").slice(0, 1200);
+      if (o.headless) return { ok: false, lines: msg.split("\n"), commit: "" };
+      openPager("UPDATE", msg);
       return;
     }
   }
-  const pull = spawnSync("git", ["-C", src, "pull", "--ff-only"], { encoding: "utf8", timeout: 60000 });
+  // prefer fetch+reset-safe ff-only; fall back to fetch + merge --ff-only
+  let pull = spawnSync("git", ["-C", src, "pull", "--ff-only"], { encoding: "utf8", timeout: 120000 });
+  if (pull.status !== 0) {
+    const fetched = spawnSync("git", ["-C", src, "fetch", "origin", "main"], { encoding: "utf8", timeout: 120000 });
+    if (fetched.status === 0) {
+      pull = spawnSync("git", ["-C", src, "merge", "--ff-only", "FETCH_HEAD"], { encoding: "utf8", timeout: 60000 });
+    } else {
+      pull = fetched;
+    }
+  }
+  if (pull.status !== 0) {
+    const errTail = String(pull.stderr || pull.stdout || "").trim().split("\n").pop() || "git pull failed";
+    const msg = "Update failed — could not pull the latest MORGUE build.\n\n" + errTail.slice(0, 800) + "\n\nInstalled files were left untouched.";
+    if (o.headless) return { ok: false, lines: msg.split("\n"), commit: "" };
+    openPager("UPDATE", msg);
+    return { ok: false, lines: msg.split("\n"), commit: "" };
+  }
   const rev = spawnSync("git", ["-C", src, "rev-parse", "--short", "HEAD"], { encoding: "utf8", timeout: 5000 });
   let appDir = path.dirname(process.argv[1] || process.cwd());
   try { appDir = path.dirname(fs.realpathSync(process.argv[1] || process.cwd())); } catch {}
@@ -3056,6 +3693,13 @@ function updateMorgue() {
   copyIf("scripts/morgue-screencast.mjs", path.join(appDir, "morgue-screencast.mjs"));
   copyIf("scripts/morgue-egress.mjs", path.join(appDir, "morgue-egress.mjs"));
   copyIf("scripts/morgue-studio.mjs", path.join(appDir, "morgue-studio.mjs"));
+  copyIf("scripts/morgue-explainer.mjs", path.join(appDir, "morgue-explainer.mjs"));
+  copyIf("scripts/morgue-cinematic.mjs", path.join(appDir, "morgue-cinematic.mjs"));
+  copyIf("scripts/morgue-demo.mjs", path.join(appDir, "morgue-demo.mjs"));
+  copyIf("scripts/explainer-render.py", path.join(appDir, "explainer-render.py"));
+  copyIf("scripts/test-morgue-studio.mjs", path.join(appDir, "test-morgue-studio.mjs"));
+  copyIf("scripts/test-morgue-update.mjs", path.join(appDir, "test-morgue-update.mjs"));
+  copyIf("scripts/test-morgue-egress.mjs", path.join(appDir, "test-morgue-egress.mjs"));
   copyIf("packaging/egress-bridge.mjs", path.join(appDir, "desktop-pkg", "resources", "egress-bridge.mjs"));
   try {
     const prompt = path.join(src, "a.md");
@@ -3076,19 +3720,22 @@ function updateMorgue() {
       copied.push("opencode.json");
     }
   } catch {}
+  const commit = String(rev.stdout || "").trim() || "unknown";
   const lines = [
     "MORGUE update",
     "",
     "source     " + src,
-    "commit     " + (String(rev.stdout || "").trim() || "unknown"),
+    "commit     " + commit,
     "git        " + (pull.status === 0 ? "up to date" : "pull failed: " + (String(pull.stderr || "").trim().split("\n").pop() || "error")),
     "updated    " + (copied.length ? copied.join(", ") : "nothing new"),
     "",
     "Restart m (Ctrl+E) to load the new build.",
     "Existing sessions, checkpoints and preferences are preserved.",
   ];
+  if (o.headless) return { ok: pull.status === 0, lines, commit, updated: copied };
   openPager("UPDATE", lines.join("\n"));
   invalidate();
+  return { ok: pull.status === 0, lines, commit, updated: copied };
 }
 function updateInfo() { updateMorgue(); }
 
@@ -4702,9 +5349,9 @@ function parseKeys(flush) {
         handleKey({ name: "newline", alt: true });
         continue;
       }
-      const seq = /^\x1b(?:\[[0-9;?]*[A-Za-z~]|O[A-Za-z]|[^\x1b])/.exec(buf);
+      const seq = /^\x1b(?:\[[0-9;?<]*[A-Za-z~]|O[A-Za-z]|[^\x1b])/.exec(buf);
       if (!seq) {
-        if (!flush && /^\x1b(?:\[[0-9;?]*|O)?$/.test(buf)) return;
+        if (!flush && /^\x1b(?:\[[0-9;?<]*|O)?$/.test(buf)) return;
         keyState.buf = "";
         handleKey({ name: "esc" });
         continue;
@@ -4760,6 +5407,15 @@ function decodeEscape(raw) {
     return { name: "unknown" };
   }
   if (raw.startsWith("\x1b[")) {
+    // SGR mouse: ESC [ < button ; col ; row M/m — wheel = 64 (up) / 65 (down)
+    const ms = /^\x1b\[<(\d+);(\d+);(\d+)([Mm])$/.exec(raw);
+    if (ms) {
+      const btn = Number(ms[1]);
+      const pressed = ms[4] === "M";
+      if (pressed && btn === 64) return { name: "wheelup", col: Number(ms[2]), row: Number(ms[3]) };
+      if (pressed && btn === 65) return { name: "wheeldown", col: Number(ms[2]), row: Number(ms[3]) };
+      return { name: "unknown" };
+    }
     const m = /^\x1b\[([0-9;?]*)([A-Za-z~])$/.exec(raw);
     if (!m) return { name: "unknown" };
     const params = m[1].split(";").filter(Boolean).map(Number);
@@ -4935,11 +5591,12 @@ function resolveApprove(idx) {
 function handleOverlayKey(ev) {
   const ov = state.overlay;
   if (!ov) return;
+  if (ov.kind === "studio") { handleStudioKey(ov, ev); return; }
   if (ov.kind === "pager") {
     const page = Math.max(4, state.rows - 10);
     if (ev.name === "esc" || ev.name === "char" && ev.ch === "q") { state.overlay = null; invalidate(); }
-    else if (ev.name === "up" || ev.name === "char" && ev.ch === "k") { ov.scroll = Math.max(0, ov.scroll - 1); invalidate(); }
-    else if (ev.name === "down" || ev.name === "char" && ev.ch === "j") { ov.scroll += 1; invalidate(); }
+    else if (ev.name === "up" || ev.name === "wheelup" || ev.name === "char" && ev.ch === "k") { ov.scroll = Math.max(0, ov.scroll - (ev.name === "wheelup" ? 3 : 1)); invalidate(); }
+    else if (ev.name === "down" || ev.name === "wheeldown" || ev.name === "char" && ev.ch === "j") { ov.scroll += (ev.name === "wheeldown" ? 3 : 1); invalidate(); }
     else if (ev.name === "pgup") { ov.scroll = Math.max(0, ov.scroll - page); invalidate(); }
     else if (ev.name === "pgdn") { ov.scroll += page; invalidate(); }
     else if (ev.name === "home") { ov.scroll = 0; invalidate(); }
@@ -4972,8 +5629,8 @@ function handleOverlayKey(ev) {
       return;
     }
     if (ev.name === "esc") { state.overlay = null; invalidate(); return; }
-    if (ev.name === "up") { pickerMove(ov, -1); return; }
-    if (ev.name === "down" || ev.name === "tab") { pickerMove(ov, 1); return; }
+    if (ev.name === "up" || ev.name === "wheelup") { pickerMove(ov, ev.name === "wheelup" ? -3 : -1); return; }
+    if (ev.name === "down" || ev.name === "wheeldown" || ev.name === "tab") { pickerMove(ov, ev.name === "wheeldown" ? 3 : 1); return; }
     if (ev.name === "pgup") { pickerMove(ov, -Math.max(3, (state.rows - 12))); return; }
     if (ev.name === "pgdn") { pickerMove(ov, Math.max(3, (state.rows - 12))); return; }
     if (ev.name === "enter") { pickerPick(ov); return; }
@@ -5096,12 +5753,22 @@ function handleKey(ev) {
   }
   if (ev.name === "ctrl+e") { shutdown(); return; }
   if (ev.name === "ctrl+c") {
-    if (state.overlay) { state.overlay = null; invalidate(); return; }
+    if (state.overlay) {
+      if (state.overlay.kind === "studio") studioClose(state.overlay);
+      else state.overlay = null;
+      invalidate();
+      return;
+    }
     if (Date.now() - state.exitArmed < 1300) { shutdown(); return; }
     state.exitArmed = Date.now();
     if (state.busy) cancelEngine(true);
     if (state.input) { state.input = ""; state.cursor = 0; clearPopupState(); }
     note("press Ctrl+C again to leave the slab");
+    return;
+  }
+  if (ev.name === "wheelup" || ev.name === "wheeldown") {
+    if (state.overlay) { handleOverlayKey(ev); return; }
+    scrollTranscript(ev.name === "wheelup" ? 3 : -3);
     return;
   }
   if (state.overlay) { handleOverlayKey(ev); return; }
@@ -5140,10 +5807,12 @@ function handleKey(ev) {
     return;
   }
   if (ev.name === "up") {
+    if (ev.shift) { scrollTranscript(3); return; }
     if (state.popup) { state.menuIdx = (state.menuIdx + state.popup.items.length - 1) % state.popup.items.length; invalidate(); return; }
     moveVertical(-1); return;
   }
   if (ev.name === "down") {
+    if (ev.shift) { scrollTranscript(-3); return; }
     if (state.popup) { state.menuIdx = (state.menuIdx + 1) % state.popup.items.length; invalidate(); return; }
     moveVertical(1); return;
   }
@@ -6000,6 +6669,7 @@ function renderOverlay(g, cols, rows) {
   if (!ov) return;
   // modal backdrop wipes the workspace so nothing peeks around the panel
   g.fill(0, 1, cols, Math.max(0, rows - 2), T.s("dim", "obs"));
+  if (ov.kind === "studio") return drawStudioOverlay(g, cols, rows, ov);
   if (ov.kind === "pager") return drawPagerOverlay(g, cols, rows, ov);
   if (ov.kind === "picker") return drawPickerOverlay(g, cols, rows, ov);
   if (ov.kind === "input") {
@@ -6261,8 +6931,15 @@ function shutdown() {
   for (const ch of state.bgChildren.values()) { try { ch.kill("SIGTERM"); } catch {} }
   if (keyState.escTimer) clearTimeout(keyState.escTimer);
   if (state.prefixTimer) clearTimeout(state.prefixTimer);
+  try {
+    if (state.overlay && state.overlay.kind === "studio") {
+      state.overlay.closed = true;
+      if (state.overlay.playTimer) clearInterval(state.overlay.playTimer);
+      if (state.overlay.pollTimer) clearInterval(state.overlay.pollTimer);
+    }
+  } catch {}
   try { if (process.stdin.isTTY) { process.stdin.setRawMode(false); process.stdin.pause(); } } catch {}
-  process.stdout.write(ESC + "?2004l" + ESC + "?7h" + ESC + "?25h" + ESC + "?1049l" + RESET);
+  process.stdout.write(ESC + "?1000l" + ESC + "?1006l" + ESC + "?2004l" + ESC + "?7h" + ESC + "?25h" + ESC + "?1049l" + RESET);
   process.exit(0);
 }
 
@@ -6271,6 +6948,7 @@ function helpScreen() {
     "MORGUE — " + TAGLINE,
     "",
     "Usage: m [--slot 1|2|3|4|5] [--theme blood|crimson|ember|paper] [prompt]",
+    "       m update                 pull latest repo + sync all MORGUE modules",
     "",
     "Hybrid terminal client: command palette, full slash command set, session",
     "tabs and side threads, goals, timeline/find, plan/build modes, Swarm Board,",
@@ -6294,6 +6972,12 @@ function main() {
   const args = process.argv.slice(2);
   if (args.includes("--help") || args.includes("-h")) { process.stdout.write(helpScreen() + "\n"); return; }
   if (args.includes("--version")) { process.stdout.write("morgue " + VERSION + "\n"); return; }
+  if (args[0] === "update" || args[0] === "upgrade" || args.includes("--update")) {
+    const res = updateMorgue({ headless: true });
+    process.stdout.write(res.lines.join("\n") + "\n");
+    process.exit(res.ok ? 0 : 1);
+    return;
+  }
   const promptArgs = [];
   for (let i = 0; i < args.length; i++) {
     const a = args[i];
@@ -6334,7 +7018,7 @@ function main() {
   // hidden auto egress: bring WARP proxy up quietly in the background
   try { EG.ensureHiddenWarp().catch(() => {}); } catch {}
   // alternate screen, hidden cursor, no autowrap, bracketed paste
-  process.stdout.write(ESC + "?1049h" + ESC + "?25l" + ESC + "?7l" + ESC + "?2004h" + ESC + "[2J" + ESC + "[H");
+  process.stdout.write(ESC + "?1049h" + ESC + "?25l" + ESC + "?7l" + ESC + "?2004h" + ESC + "?1000h" + ESC + "?1006h" + ESC + "[2J" + ESC + "[H");
   process.stdin.setRawMode(true);
   process.stdin.resume();
   process.stdin.setEncoding("utf8");

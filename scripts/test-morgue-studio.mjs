@@ -4,7 +4,19 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
-import * as ST from "./morgue-studio.mjs";
+
+const tmpState = fs.mkdtempSync(path.join(os.tmpdir(), "morgue-studio-state-"));
+const realSfx = path.join(process.env.HOME || os.homedir(), ".local", "state", "morgue", "sfx");
+if (fs.existsSync(realSfx)) fs.symlinkSync(realSfx, path.join(tmpState, "sfx"));
+else fs.mkdirSync(path.join(tmpState, "sfx"), { recursive: true });
+fs.mkdirSync(path.join(tmpState, "demo"), { recursive: true });
+const realDemo = path.join(process.env.HOME || os.homedir(), ".local", "state", "morgue", "demo");
+for (const f of ["voiceover-long.wav", "voiceover.wav"]) {
+  const srcV = path.join(realDemo, f);
+  if (fs.existsSync(srcV)) fs.symlinkSync(srcV, path.join(tmpState, "demo", f));
+}
+process.env.MORGUE_STATE_DIR = tmpState;
+const ST = await import("./morgue-studio.mjs");
 
 const here = path.dirname(new URL(import.meta.url).pathname);
 const mjs = fs.readFileSync(path.join(here, "morgue-studio.mjs"), "utf8");
@@ -69,6 +81,110 @@ assert.match(cine, /const custom = !!o\.input/, "cinematic accepts custom input"
 assert.match(cine, /const clicks = \(custom \|\| o\.clicks === false\) \? \[\]/, "custom clip skips TUI click ripples");
 assert.match(cine, /escText\(title\)/, "cinematic escapes custom title");
 
+// 4b. Project model: defaults, edit helpers, persistence, schedule filtering,
+// waveform + truecolor preview, studio editor wiring.
+{
+  const p0 = ST.defaultProject();
+  assert.equal(p0.title, "MORGUE", "default project title");
+  assert.equal(p0.scenes.length, 6, "default project has six scenes");
+  assert.equal(p0.scenes[1].start, 4.6, "scene bounds preserved");
+  assert.equal(p0.scenes[1].accent, "#c1121f", "default accent blood");
+
+  ST.setProjectField(p0, "title", "DEMO X");
+  ST.setProjectField(p0, "tagline", "custom tagline");
+  ST.setProjectField(p0, "ignored", "nope");
+  assert.equal(p0.ignored, undefined, "unknown project field ignored");
+  ST.setSceneField(p0, 1, "title", "CUSTOM SLOTS");
+  ST.setSceneField(p0, 1, "subtitle", "subtitle text");
+  ST.setSceneField(p0, 1, "accent", "#3ECF8E");
+  assert.equal(p0.scenes[1].accent, "#3ecf8e", "accent normalized to lowercase");
+  ST.setSceneField(p0, 1, "gain", "0.5");
+  assert.equal(p0.scenes[1].gain, 0.5, "gain set");
+  ST.setSceneField(p0, 1, "gain", "9");
+  assert.equal(p0.scenes[1].gain, 2, "gain clamped to 2");
+  ST.setSceneField(p0, 1, "gain", 0.5);
+  ST.setSceneField(p0, 1, "accent", "not-hex");
+  assert.equal(p0.scenes[1].accent, "#3ecf8e", "invalid accent rejected");
+  assert.equal(ST.toggleSfxType(p0, 1, "blip"), false, "toggle mutes blip");
+  assert.deepEqual(p0.scenes[1].mutedTypes, ["blip"], "muted type stored");
+  assert.equal(ST.toggleSfxType(p0, 1, "nope"), false, "unknown sfx rejected");
+  const beforeAccent = p0.scenes[2].accent;
+  const cycled = ST.cycleAccent(p0, 2, 1);
+  assert.notEqual(cycled, beforeAccent, "accent cycles");
+  assert.ok(ST.ACCENTS.includes(cycled), "cycled accent in palette");
+  p0.scenes[2].accent = beforeAccent;
+  assert.ok(ST.ACCENTS.includes(ST.cycleAccent(p0, 2, -1)), "reverse accent cycles");
+
+  ST.saveProject(p0);
+  assert.ok(fs.existsSync(ST.PROJECT_FILE), "project.json written");
+  const back = ST.loadProject();
+  assert.equal(back.title, "DEMO X", "title persisted");
+  assert.equal(back.tagline, "custom tagline", "tagline persisted");
+  assert.equal(back.scenes[1].title, "CUSTOM SLOTS", "scene title persisted");
+  assert.equal(back.scenes[1].accent, "#3ecf8e", "scene accent persisted");
+  assert.equal(back.scenes[1].gain, 0.5, "scene gain persisted");
+  assert.deepEqual(back.scenes[1].mutedTypes, ["blip"], "muted sfx persisted");
+
+  const norm = ST.normalizeProject({ title: "X", scenes: [{ gain: "bad", accent: "bad", mutedTypes: ["blip", "bogus"] }] });
+  assert.equal(norm.scenes[0].gain, 1, "bad gain falls back to 1");
+  assert.equal(norm.scenes[0].accent, "#c1121f", "bad accent falls back");
+  assert.deepEqual(norm.scenes[0].mutedTypes, ["blip"], "bogus sfx filtered on load");
+
+  const evDef = ST.scheduleFor(ST.defaultProject());
+  assert.equal(evDef.length, 95, "default project schedule has 95 events");
+  const evMut = ST.scheduleFor(back);
+  assert.ok(!evMut.some((e) => e[0] >= 4.6 && e[0] < 9.8 && e[1] === "blip"), "muted blip removed from scene 2");
+  assert.ok(evMut.some((e) => e[0] >= 4.6 && e[0] < 9.8 && e[1] === "pop"), "other scene 2 sfx kept");
+  const whoosh = evMut.find((e) => e[1] === "whoosh" && e[0] >= 4.6 && e[0] < 9.8);
+  assert.ok(whoosh && Math.abs(whoosh[2] - 0.35) < 0.06, "scene gain scales event gain (" + JSON.stringify(whoosh) + ")");
+
+  const mutedProj = ST.defaultProject();
+  mutedProj.scenes[0].mute = true;
+  const evMuted = ST.scheduleFor(mutedProj);
+  assert.ok(!evMuted.some((e) => e[0] >= 0 && e[0] < 4.6), "muted scene removes all sfx");
+  assert.ok(evMuted.length < evDef.length, "muted scene shrinks schedule");
+
+  const counts = ST.sfxCounts(evDef, ST.defaultProject());
+  assert.ok(counts.intro && counts.intro.boom === 1, "sfx counts per scene");
+  assert.equal(Object.values(counts).reduce((n, c) => n + Object.values(c).reduce((a, b) => a + b, 0), 0), 95, "counts sum to events");
+  const wave = ST.waveform(evDef, ST.defaultProject(), 64);
+  assert.equal(wave.length, 64, "waveform bins");
+  assert.ok(wave.every((v) => v >= 0 && v <= 1), "waveform normalized");
+  assert.ok(Math.max(...wave) > 0.9, "waveform has peaks");
+
+  const pv = ST.preview(back, 6.5, 40, 9);
+  assert.equal(pv.ok, true, "preview ok: " + JSON.stringify(pv).slice(0, 200));
+  assert.equal(pv.w, 40, "preview width");
+  assert.equal(pv.h, 9, "preview height");
+  assert.equal(pv.top.length, 9, "preview top rows");
+  assert.equal(pv.bot.length, 9, "preview bottom rows");
+  assert.equal(pv.top[0].length, 40 * 6, "preview hex row length");
+  const hexColors = new Set();
+  for (const row of pv.top) for (let i = 0; i < row.length; i += 6) hexColors.add(row.slice(i, i + 6));
+  assert.ok(hexColors.size > 15, "preview has truecolor variation (" + hexColors.size + ")");
+
+  assert.match(tui, /function openStudioEditor/, "studio editor opener");
+  assert.match(tui, /kind: "studio"/, "studio overlay kind");
+  assert.match(tui, /function drawStudioOverlay/, "studio overlay renderer");
+  assert.match(tui, /function handleStudioKey/, "studio key handler");
+  assert.match(tui, /previewAsync\(ov\.project/, "editor uses async preview");
+  assert.match(tui, /if \(!sub \|\| sub === "edit" \|\| sub === "editor" \|\| sub === "open"\) \{\s*openStudioEditor\(\)/, "bare /studio opens editor");
+  assert.match(tui, /ST\.startRender\(ov\.project\)/, "editor render queue wired");
+  assert.match(tui, /ST\.send\(file\)/, "editor telegram send wired");
+  assert.match(tui, /ST\.jobStatus\(\)/, "editor polls render job");
+  assert.match(tui, /toggleSfxType\(ov\.project/, "editor toggles sfx types");
+  assert.match(tui, /studioCommitEdit/, "editor inline edit commit");
+  assert.match(mjs, /export function startRender/, "render queue API exported");
+  assert.match(mjs, /export function previewAsync/, "async preview exported");
+  assert.match(mjs, /export function waveform/, "waveform exported");
+  assert.match(mjs, /cmd === "render"/, "render CLI present");
+  assert.match(mjs, /cmd === "preview"/, "preview CLI present");
+  assert.match(mjs, /cmd === "project"/, "project CLI present");
+  assert.match(mjs, /runRenderJob\(opts\)/, "render CLI runs job");
+  assert.match(py, /--project=/, "renderer accepts project path");
+  assert.match(py, /mode_preview/, "renderer preview mode");
+}
+
 // 5. Functional: cinematic edit of a tiny generated clip (real render, fast)
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "morgue-studio-"));
 try {
@@ -91,4 +207,5 @@ try {
 // 6. No embedded secrets
 assert.doesNotMatch(mjs, /AIza|AQ\.Ab|\b\d{8,}:[A-Za-z0-9_-]{20,}\b/, "no secrets in studio module");
 
-console.log("morgue-studio tests: PASS (style card, flags, status, TUI wiring, real cine render)");
+fs.rmSync(tmpState, { recursive: true, force: true });
+console.log("morgue-studio tests: PASS (style card, flags, project editor model, preview, TUI wiring, real cine render)");
