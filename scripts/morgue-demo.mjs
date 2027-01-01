@@ -216,7 +216,8 @@ export function edit(opts) {
   if (sfxHit) { a.push(`[${hitIdx}:a]volume=0.95,adelay=${Math.round((dIntro - 0.6 + dLive - 0.4) * 1000)}|${Math.round((dIntro - 0.6 + dLive - 0.4) * 1000)}[hit]`); labels.push("[hit]"); }
   if (bed) { a.push(`[${bedIdx}:a]volume=0.14,afade=t=in:d=1.5[bed]`); labels.push("[bed]"); }
 
-  const vChain = `[0:v][1:v]xfade=transition=fade:duration=0.6:offset=${X1}[vx1];[vx1][2:v]xfade=transition=fade:duration=0.6:offset=${off2}[vout]`;
+  const norm = (i) => `[${i}:v]fps=30,setsar=1,format=yuv420p,settb=1/30000[v${i}n]`;
+  const vChain = `${norm(0)};${norm(1)};${norm(2)};[v0n][v1n]xfade=transition=fade:duration=0.6:offset=${X1}[vx1];[vx1][v2n]xfade=transition=fade:duration=0.6:offset=${off2}[vout]`;
   const total = (dIntro - 0.6 + dLive - 0.6 + dOutro).toFixed(2);
 
   let af;
