@@ -181,6 +181,7 @@ assert.match(cine, /escText\(title\)/, "cinematic escapes custom title");
   assert.match(mjs, /cmd === "preview"/, "preview CLI present");
   assert.match(mjs, /cmd === "project"/, "project CLI present");
   assert.match(mjs, /runRenderJob\(opts\)/, "render CLI runs job");
+  assert.match(mjs, /pid: process\.pid/, "render job records child pid race-free");
   assert.match(py, /--project=/, "renderer accepts project path");
   assert.match(py, /mode_preview/, "renderer preview mode");
 }

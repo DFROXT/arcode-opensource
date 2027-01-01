@@ -572,7 +572,7 @@ async function runRenderJob(flags) {
   const projectPath = flags.project || PROJECT_FILE;
   const out = flags.out || path.join(DIR, "studio-explainer.mp4");
   const prev = readJob() || {};
-  const job = { ...prev, status: "running", startedAt: Date.now(), out, project: projectPath };
+  const job = { ...prev, status: "running", pid: process.pid, startedAt: Date.now(), out, project: projectPath };
   writeJob(job);
   try {
     const res = await explain({ projectPath, out, title: flags.title, tagline: flags.tagline, voice: flags.voice, ttsVoice: flags["tts-voice"] || flags.ttsVoice, voiceText: flags["voice-text"] || flags.voiceText });
