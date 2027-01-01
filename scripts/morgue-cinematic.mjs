@@ -133,11 +133,13 @@ export function editCinematic(opts) {
   pushIn("voice", voice); pushIn("music", music); pushIn("click", click && nClick ? click : "");
   pushIn("whoosh", whoosh); pushIn("ui", ui); pushIn("hit", hit);
   if (IN.voice !== undefined) {
-    a.push(`[${IN.voice}:a]adelay=600|600,volume=1.0,asplit=2[vo1][vosc]`);
+    // pad the sidechain key to the full runtime; without this the music bed
+    // goes silent when the voiceover clip ends (sidechain EOF).
+    a.push(`[${IN.voice}:a]adelay=600|600,volume=1.0,apad,atrim=0:${total},asplit=2[vo1][voscp]`);
     labels.push("[vo1]");
   }
   if (IN.music !== undefined) {
-    const sc = IN.voice !== undefined ? ";[muspre][vosc]sidechaincompress=threshold=0.03:ratio=10:attack=200:release=800[mus]" : "[muspre]";
+    const sc = IN.voice !== undefined ? ";[muspre][voscp]sidechaincompress=threshold=0.03:ratio=10:attack=200:release=800[mus]" : "[muspre]";
     const vol = IN.voice !== undefined ? "" : "volume=0.5,";
     a.push(`[${IN.music}:a]atrim=0:${total},${vol}afade=t=in:st=0:d=1.5,afade=t=out:st=${(total - 3).toFixed(2)}:d=3[muspre]${sc}`);
     labels.push("[mus]");
