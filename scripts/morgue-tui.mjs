@@ -210,6 +210,8 @@ function savePrefs() {
       permMode: state.permMode || "full",
       alwaysAllowShell: (state.permMode || "full") === "full",
       limitTiming: state.limitTiming || null,
+      workspaceSessions: state.workspaceSessions || {},
+      sessionPins: state.sessionPins || {},
       notify: !!state.notify,
       goal: state.goal || null,
       recentDirs: state.recentDirs.slice(-12),
@@ -301,7 +303,9 @@ const state = {
   prefix: null, prefixTimer: null,
   dirty: true, lastRender: 0,
   runningShells: 0,
-  sessionID: null, sessionTitle: "",
+  sessionID: null, sessionTitle: "", sessionPinned: "",
+  workspaceSessions: (prefs.workspaceSessions && typeof prefs.workspaceSessions === "object") ? prefs.workspaceSessions : {},
+  sessionPins: (prefs.sessionPins && typeof prefs.sessionPins === "object") ? prefs.sessionPins : {},
   checkpoint: null,
   git: { repo: false, branch: "", dirty: 0, at: 0 },
   files: null,
@@ -411,6 +415,7 @@ function snapshotTab() {
   return {
     sessionID: state.sessionID,
     sessionTitle: state.sessionTitle,
+    sessionPinned: state.sessionPinned,
     items: state.items.slice(),
     scroll: state.scroll,
     turns: state.turns,
@@ -434,6 +439,7 @@ function applyTabSnap(snap) {
   const s = snap || {};
   state.sessionID = s.sessionID || null;
   state.sessionTitle = s.sessionTitle || "";
+  state.sessionPinned = s.sessionPinned || "";
   state.items = Array.isArray(s.items) ? s.items.slice() : [];
   state.blocks = new Map();
   state.scroll = s.scroll || 0;
@@ -532,6 +538,7 @@ const COMMANDS = [
   { name: "find",        args: "[query]",       desc: "Find in session transcript" },
   { name: "timeline",    args: "",              desc: "Jump to a message" },
   { name: "rename",      args: "[title]",       desc: "Rename the session" },
+  { name: "pin",         args: "[name|off]",    desc: "Pin this session with a name" },
   { name: "fork",        args: "",              desc: "Fork the session on the next turn" },
   { name: "tab",         args: "[new|next|prev|close|reopen|list]", desc: "Manage session tabs" },
   { name: "btw",         args: "[question]",    desc: "Ask a side question without adding to conversation" },
@@ -632,6 +639,9 @@ function executeCommand(name, arg) {
     case "find": return openFindOverlay(arg);
     case "timeline": return openTimeline();
     case "rename": return openRename(arg);
+    case "pin":
+      if (arg && String(arg).trim()) return setSessionPin(arg);
+      return openInputOverlay("PIN SESSION", "Name to pin this session with (off to unpin)", state.sessionPinned || state.sessionTitle || "", (v) => setSessionPin(v));
     case "fork": return forkSession();
     case "tab": return tabCommand(arg);
     case "btw": return askSideQuestion(arg);
@@ -1573,6 +1583,41 @@ function rerouteSlotSilent() {
   state.slotIdx = (state.slotIdx + 1) % SLOTS.length;
   savePrefs();
 }
+function saveWorkspaceSession() {
+  if (!state.cwd) return;
+  if (state.sessionID) state.workspaceSessions[state.cwd] = state.sessionID;
+  else delete state.workspaceSessions[state.cwd];
+  savePrefs();
+}
+function pinKey() { return state.sessionID || ("dir:" + state.cwd); }
+function setSessionPin(name) {
+  const pin = sanitize(String(name || "").replace(/\s+/g, " ").trim()).slice(0, 60);
+  const key = pinKey();
+  if (!pin || /^off$/i.test(pin)) {
+    delete state.sessionPins[key];
+    if (state.sessionID) delete state.sessionPins[state.sessionID];
+    state.sessionPinned = "";
+    if (state.tabs[state.activeTab]) state.tabs[state.activeTab].title = state.sessionTitle || (state.sessionID ? shortId(state.sessionID, 14) : "new slab");
+    savePrefs();
+    invalidate();
+    note("session unpinned");
+    return;
+  }
+  const prevKey = state.sessionID ? state.sessionID : key;
+  if (state.sessionPinned) delete state.sessionPins[prevKey];
+  state.sessionPins[key] = pin;
+  state.sessionPinned = pin;
+  if (state.tabs[state.activeTab]) state.tabs[state.activeTab].title = "◆ " + pin;
+  savePrefs();
+  invalidate();
+  note("session pinned → ◆ " + pin);
+}
+function sessionPinFor(id) { return id ? (state.sessionPins[id] || "") : ""; }
+function sessionBadge() {
+  if (state.sessionPinned) return "◆ " + state.sessionPinned;
+  if (state.sessionTitle) return state.sessionTitle;
+  return "";
+}
 function parseRetryWaitMs(text) {
   const s = String(text || "");
   const units = { ms: 1, millisecond: 1, milliseconds: 1, s: 1000, sec: 1000, secs: 1000, second: 1000, seconds: 1000, m: 60000, min: 60000, mins: 60000, minute: 60000, minutes: 60000, h: 3600000, hr: 3600000, hrs: 3600000, hour: 3600000, hours: 3600000 };
@@ -1715,6 +1760,7 @@ function newSession() {
   state.gen++;
   state.sessionID = null;
   state.sessionTitle = "";
+  state.sessionPinned = "";
   state.items = [];
   state.blocks.clear();
   state.scroll = 0;
@@ -1724,6 +1770,7 @@ function newSession() {
   state.lastResponse = "";
   if (state.tabs[state.activeTab]) { state.tabs[state.activeTab].snap = null; state.tabs[state.activeTab].title = "new slab"; }
   state.todos = [];
+  saveWorkspaceSession();
   invalidate();
   note("new session on the slab");
 }
@@ -2350,10 +2397,11 @@ function openSessionPicker() {
   for (const s of list) {
     if (s.directory && path.resolve(s.directory) !== path.resolve(state.cwd)) continue;
     const when = s.updated || s.created || 0;
+    const pin = sessionPinFor(s.id);
     items.push({
-      label: sanitize(s.title || "untitled"),
+      label: (pin ? "◆ " + sanitize(pin) : sanitize(s.title || "untitled")),
       hint: when ? new Date(when).toLocaleString() : "",
-      desc: shortId(s.id, 22) + (s.id === state.sessionID ? " · current" : ""),
+      desc: "◈ " + shortId(s.id, 22) + (s.id === state.sessionID ? " · current" : "") + (pin ? " · pinned" : ""),
       value: s.id,
     });
   }
@@ -2404,6 +2452,7 @@ function loadSession(id) {
   state.gen++;
   state.sessionID = id;
   state.sessionTitle = sanitize((data.info && data.info.title) || "");
+  state.sessionPinned = sessionPinFor(id) || state.sessionPins["dir:" + state.cwd] || "";
   state.items = items.slice(-400);
   state.blocks = blocks;
   state.scroll = 0;
@@ -2412,8 +2461,10 @@ function loadSession(id) {
   state.toolCount = toolCount;
   const lastA = [...state.items].reverse().find((i) => i.kind === "assistant");
   state.lastResponse = lastA ? lastA.text : "";
+  if (state.sessionPinned) { state.sessionPins[id] = state.sessionPinned; if (state.sessionPins["dir:" + state.cwd]) { /* move dir pin onto session */ delete state.sessionPins["dir:" + state.cwd]; } }
+  saveWorkspaceSession();
   invalidate();
-  note("resumed " + shortId(id, 14) + " · " + state.items.length + " block(s)");
+  note("resumed " + (state.sessionPinned ? "◆ " + state.sessionPinned + " · " : "") + shortId(id, 14) + " · " + state.items.length + " block(s)");
 }
 function toolInputText(input) {
   if (input == null) return "";
@@ -2684,7 +2735,12 @@ function runEngine(prompt, attempt, rotations, waits) {
     let ev;
     try { ev = JSON.parse(line); } catch { return; }
     const sid = ev.sessionID || (ev.part && ev.part.sessionID);
-    if (sid && !state.sessionID) state.sessionID = sid;
+    if (sid && !state.sessionID) {
+      state.sessionID = sid;
+      const dirPin = state.sessionPins["dir:" + state.cwd];
+      if (dirPin && !state.sessionPins[sid]) { state.sessionPins[sid] = dirPin; delete state.sessionPins["dir:" + state.cwd]; state.sessionPinned = dirPin; }
+      saveWorkspaceSession();
+    }
     const p = ev.part || {};
     if (ev.type === "text" || p.type === "text") {
       gotAny = true;
@@ -3911,9 +3967,14 @@ function buildSidebarLines(width) {
   p([span("  " + clipPlain(state.cwd, Math.max(8, width - 2)), "faint", "obs")]);
   p([]);
   p([span("session", "faint", "obs", "b")]);
-  p([span("  " + (state.sessionID ? shortId(state.sessionID, 18) : "fresh slab"), state.sessionID ? "bone" : "muted", "obs")]);
-  if (state.sessionTitle) {
-    for (const ln of wrapPlain(sanitize(state.sessionTitle), Math.max(10, width))) p([span("  " + ln, "muted", "obs", "i")]);
+  if (state.sessionPinned) {
+    for (const ln of wrapPlain("◆ " + sanitize(state.sessionPinned), Math.max(10, width - 2))) p([span("  " + ln, "accent", "obs", "b")]);
+    p([span("  ◈ " + (state.sessionID ? shortId(state.sessionID, 16) : "fresh slab"), "bone", "obs", "i")]);
+  } else {
+    p([span("  " + (state.sessionID ? shortId(state.sessionID, 18) : "fresh slab"), state.sessionID ? "bone" : "muted", "obs")]);
+    if (state.sessionTitle) {
+      for (const ln of wrapPlain(sanitize(state.sessionTitle), Math.max(10, width))) p([span("  " + ln, "muted", "obs", "i")]);
+    }
   }
   p([]);
   p([span("state", "faint", "obs", "b")]);
@@ -4082,7 +4143,12 @@ function buildTopBarSpans(cols) {
   if (activeMode().id === "plan") left.push(span("  PLAN", "accent", "obs2", "b"));
   if (state.tabs.length > 1) left.push(span("  tab " + (state.activeTab + 1) + "/" + state.tabs.length, "accent", "obs2", "b"));
   const right = [];
-  right.push(span((state.sessionTitle ? clipPlain(sanitize(state.sessionTitle), 30) : (state.sessionID ? shortId(state.sessionID, 14) : "fresh slab")) + " ", "muted", "obs2"));
+  if (state.sessionPinned) {
+    right.push(span("◆ " + clipPlain(sanitize(state.sessionPinned), 22) + " ", "accent", "obs2", "b"));
+    right.push(span("◈" + (state.sessionID ? shortId(state.sessionID, 10) : "fresh") + " ", "bone", "obs2", "i"));
+  } else {
+    right.push(span((state.sessionTitle ? clipPlain(sanitize(state.sessionTitle), 30) : (state.sessionID ? shortId(state.sessionID, 14) : "fresh slab")) + " ", "muted", "obs2"));
+  }
   right.push(span(" " + fmtClock(new Date()) + " ", "bone", "obs2", "b"));
   const rw = lineWidth(right);
   const lwAvail = Math.max(0, cols - rw - 2);
@@ -4469,8 +4535,10 @@ function render() {
     const end = bodyLines.length - state.scroll;
     const start = Math.max(0, end - innerH);
     const shown = bodyLines.slice(start, end);
+    const panelLabel = state.sessionPinned ? ("◆ " + state.sessionPinned) : state.sessionTitle;
     const rightTitle = (bodyLines.length ? (start + 1) + "–" + Math.min(end, bodyLines.length) + "/" + bodyLines.length : "0/0") +
-      (state.sessionTitle ? " · " + clipPlain(sanitize(state.sessionTitle), Math.max(8, Math.min(24, Math.floor(mainW / 4)))) : "");
+      (panelLabel ? " · " + clipPlain(sanitize(panelLabel), Math.max(8, Math.min(24, Math.floor(mainW / 4)))) : "") +
+      (state.sessionPinned && state.sessionID ? " ◈" + shortId(state.sessionID, 8) : "");
     drawPanel(g, mainX, 1, mainW, workspaceH, {
       title: state.view === "board" ? "SWARM BOARD" : "TRANSCRIPT",
       right: rightTitle,
@@ -4628,6 +4696,11 @@ function main() {
   if (!state.recentDirs.includes(state.cwd)) state.recentDirs = [state.cwd, ...state.recentDirs].slice(0, 12);
   try { const cps = listCheckpoints(); if (cps[0]) state.checkpoint = cps[0]; state.undoStack = cps.slice().reverse(); } catch {}
   refreshMcps();
+  // always reopen the same workspace session; /new is the only way to start fresh
+  const savedSid = state.workspaceSessions[state.cwd];
+  if (savedSid && !promptArgs.length) {
+    setTimeout(() => { try { loadSession(savedSid); } catch { delete state.workspaceSessions[state.cwd]; savePrefs(); } }, 120);
+  }
   // initial paint
   invalidate();
   setTimeout(() => { try { render(); } catch (err) { logRenderError(err); } }, 0);
