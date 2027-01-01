@@ -186,6 +186,8 @@ function fmtDur(ms) {
   return Math.floor(ms / 60000) + "m" + String(Math.floor((ms % 60000) / 1000)).padStart(2, "0") + "s";
 }
 function shortId(id, n) { return id ? String(id).slice(0, n || 12) : ""; }
+const SESSION_ALIAS_PREFIX = "morgue-blood-";
+function sessionAlias(id, n) { return id ? SESSION_ALIAS_PREFIX + shortId(id, n || 12) : ""; }
 function stripAnsi(s) { return String(s == null ? "" : s).replace(/\x1b\[[0-9;?]*[A-Za-z]/g, ""); }
 
 // -------------------------------------------------------------------- paths ---
@@ -1258,7 +1260,7 @@ function openDebugPager() {
     "cwd          " + state.cwd,
     "state dir    " + STATE_DIR,
     "engine       " + (bin || "missing") + " · " + engVer,
-    "session      " + (state.sessionID || "fresh") + (state.sessionTitle ? " · " + sanitize(state.sessionTitle) : ""),
+    "session      " + (state.sessionID ? sessionAlias(state.sessionID, 26) : "fresh") + (state.sessionPinned ? " · ◆ " + sanitize(state.sessionPinned) : (state.sessionTitle ? " · " + sanitize(state.sessionTitle) : "")),
     "mode         " + activeMode().label + " · slot " + activeSlotDisplay() + " · theme " + T.label,
     "terminal     " + state.cols + "x" + state.rows,
     "transport    " + (proxyLines.length ? proxyLines.join("\n") : "direct (no proxy env)"),
@@ -1554,7 +1556,7 @@ function keymapText() {
 function statusText() {
   const g = state.git;
   return [
-    "session    " + (state.sessionID ? shortId(state.sessionID, 20) : "fresh (new)"),
+    "session    " + (state.sessionID ? sessionAlias(state.sessionID, 20) : "fresh (new)"),
     "title      " + (state.sessionTitle || "untitled"),
     "model      " + activeSlotDisplay() + " · " + activeSlot().cap,
     "subagents  " + swarmSlotLabels() + (state.lanes.length ? " · " + state.lanes.length + " active" : ""),
@@ -2401,7 +2403,7 @@ function openSessionPicker() {
     items.push({
       label: (pin ? "◆ " + sanitize(pin) : sanitize(s.title || "untitled")),
       hint: when ? new Date(when).toLocaleString() : "",
-      desc: "◈ " + shortId(s.id, 22) + (s.id === state.sessionID ? " · current" : "") + (pin ? " · pinned" : ""),
+      desc: "◈ " + sessionAlias(s.id, 22) + (s.id === state.sessionID ? " · current" : "") + (pin ? " · pinned" : ""),
       value: s.id,
     });
   }
@@ -2464,7 +2466,7 @@ function loadSession(id) {
   if (state.sessionPinned) { state.sessionPins[id] = state.sessionPinned; if (state.sessionPins["dir:" + state.cwd]) { /* move dir pin onto session */ delete state.sessionPins["dir:" + state.cwd]; } }
   saveWorkspaceSession();
   invalidate();
-  note("resumed " + (state.sessionPinned ? "◆ " + state.sessionPinned + " · " : "") + shortId(id, 14) + " · " + state.items.length + " block(s)");
+  note("resumed " + (state.sessionPinned ? "◆ " + state.sessionPinned + " · " : "") + sessionAlias(id, 14) + " · " + state.items.length + " block(s)");
 }
 function toolInputText(input) {
   if (input == null) return "";
@@ -3969,9 +3971,9 @@ function buildSidebarLines(width) {
   p([span("session", "faint", "obs", "b")]);
   if (state.sessionPinned) {
     for (const ln of wrapPlain("◆ " + sanitize(state.sessionPinned), Math.max(10, width - 2))) p([span("  " + ln, "accent", "obs", "b")]);
-    p([span("  ◈ " + (state.sessionID ? shortId(state.sessionID, 16) : "fresh slab"), "bone", "obs", "i")]);
+    p([span("  ◈ " + (state.sessionID ? sessionAlias(state.sessionID, 16) : "fresh slab"), "bone", "obs", "i")]);
   } else {
-    p([span("  " + (state.sessionID ? shortId(state.sessionID, 18) : "fresh slab"), state.sessionID ? "bone" : "muted", "obs")]);
+    p([span("  " + (state.sessionID ? sessionAlias(state.sessionID, 18) : "fresh slab"), state.sessionID ? "bone" : "muted", "obs")]);
     if (state.sessionTitle) {
       for (const ln of wrapPlain(sanitize(state.sessionTitle), Math.max(10, width))) p([span("  " + ln, "muted", "obs", "i")]);
     }
@@ -4145,9 +4147,9 @@ function buildTopBarSpans(cols) {
   const right = [];
   if (state.sessionPinned) {
     right.push(span("◆ " + clipPlain(sanitize(state.sessionPinned), 22) + " ", "accent", "obs2", "b"));
-    right.push(span("◈" + (state.sessionID ? shortId(state.sessionID, 10) : "fresh") + " ", "bone", "obs2", "i"));
+    right.push(span("◈" + (state.sessionID ? sessionAlias(state.sessionID, 10) : "fresh") + " ", "bone", "obs2", "i"));
   } else {
-    right.push(span((state.sessionTitle ? clipPlain(sanitize(state.sessionTitle), 30) : (state.sessionID ? shortId(state.sessionID, 14) : "fresh slab")) + " ", "muted", "obs2"));
+    right.push(span((state.sessionTitle ? clipPlain(sanitize(state.sessionTitle), 30) : (state.sessionID ? sessionAlias(state.sessionID, 14) : "fresh slab")) + " ", "muted", "obs2"));
   }
   right.push(span(" " + fmtClock(new Date()) + " ", "bone", "obs2", "b"));
   const rw = lineWidth(right);
@@ -4538,7 +4540,7 @@ function render() {
     const panelLabel = state.sessionPinned ? ("◆ " + state.sessionPinned) : state.sessionTitle;
     const rightTitle = (bodyLines.length ? (start + 1) + "–" + Math.min(end, bodyLines.length) + "/" + bodyLines.length : "0/0") +
       (panelLabel ? " · " + clipPlain(sanitize(panelLabel), Math.max(8, Math.min(24, Math.floor(mainW / 4)))) : "") +
-      (state.sessionPinned && state.sessionID ? " ◈" + shortId(state.sessionID, 8) : "");
+      (state.sessionPinned && state.sessionID ? " ◈" + sessionAlias(state.sessionID, 8) : "");
     drawPanel(g, mainX, 1, mainW, workspaceH, {
       title: state.view === "board" ? "SWARM BOARD" : "TRANSCRIPT",
       right: rightTitle,
