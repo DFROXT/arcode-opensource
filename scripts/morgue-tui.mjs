@@ -572,7 +572,7 @@ const KEYMAP_LINES = [
   ["", "] [ tab switch · c new tab · w close tab · g goal · f find · s settings"],
   ["Shift+Tab", "cycle mode (BUILD / PLAN)"],
   ["Tab", "accept completion"],
-  ["Ctrl+T", "cycle palette theme"],
+  ["Ctrl+T", "toggle mode (BUILD ↔ PLAN)"],
   ["Ctrl+B", "toggle Swarm Board view"],
   ["Ctrl+L", "redraw"],
   ["Ctrl+Z / Ctrl+Y", "not used"],
@@ -3163,7 +3163,7 @@ function handleKey(ev) {
   if (ev.name === "f4") { openDiffOverlay(); return; }
   if (ev.name === "ctrl+p") { openPalette(); return; }
   if (ev.name === "ctrl+o") { openSessionPicker(); return; }
-  if (ev.name === "ctrl+t") { themeCycle(1); note("theme → " + T.label); return; }
+  if (ev.name === "ctrl+t") { setMode(activeMode().id === "plan" ? 0 : 1); return; }
   if (ev.name === "ctrl+b") { state.view = state.view === "board" ? "transcript" : "board"; invalidate(); return; }
   if (ev.name === "ctrl+l") { state.forceFull = true; invalidate(); return; }
   if (ev.name === "ctrl+d") {
