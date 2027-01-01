@@ -1479,6 +1479,61 @@ function rerouteSlotSilent() {
   state.slotIdx = (state.slotIdx + 1) % SLOTS.length;
   savePrefs();
 }
+let silentWarpPending = null;
+function silentWarpRotate() {
+  if (silentWarpPending) return silentWarpPending;
+  silentWarpPending = new Promise((resolve) => {
+    let done = false;
+    const finish = (ok) => { if (done) return; done = true; resolve(ok); };
+    const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+    const run = (args, timeout) => new Promise((res) => {
+      try {
+        const ch = spawn("warp-cli", ["--accept-tos", ...args], { stdio: "ignore", windowsHide: true });
+        let settled = false;
+        const end = (ok) => { if (settled) return; settled = true; clearTimeout(t); res(ok); };
+        const t = setTimeout(() => { try { ch.kill("SIGKILL"); } catch {} end(false); }, timeout);
+        ch.on("error", () => end(false));
+        ch.on("close", (code) => end(code === 0));
+      } catch { res(false); }
+    });
+    const portOpen = () => {
+      try {
+        const r = spawnSync("ss", ["-ltnH"], { encoding: "utf8", timeout: 800 });
+        return (r.stdout || "").includes(":40000");
+      } catch { return false; }
+    };
+    const connected = () => {
+      try {
+        const r = spawnSync("warp-cli", ["--accept-tos", "status"], { encoding: "utf8", timeout: 5000 });
+        const out = r.stdout || "";
+        return /Connected/i.test(out) && !/Disconnected/i.test(out);
+      } catch { return false; }
+    };
+    (async () => {
+      const which = spawnSync("which", ["warp-cli"], { encoding: "utf8" });
+      if (which.status !== 0) { finish(false); return; }
+      await run(["mode", "proxy"], 6000);
+      await run(["proxy", "port", "40000"], 6000);
+      await run(["connect"], 15000);
+      for (let i = 0; i < 20; i++) { if (connected()) break; await sleep(500); }
+      await run(["tunnel", "rotate-keys"], 12000);
+      await run(["connect"], 12000);
+      for (let i = 0; i < 30; i++) {
+        if (portOpen() && connected()) { finish(true); return; }
+        await sleep(500);
+      }
+      await run(["disconnect"], 8000);
+      await sleep(700);
+      await run(["connect"], 12000);
+      for (let i = 0; i < 30; i++) {
+        if (portOpen() && connected()) { finish(true); return; }
+        await sleep(500);
+      }
+      finish(false);
+    })().catch(() => finish(false));
+  }).finally(() => { silentWarpPending = null; });
+  return silentWarpPending;
+}
 function setMode(idx) {
   state.modeIdx = ((idx % MODES.length) + MODES.length) % MODES.length;
   savePrefs(); invalidate();
@@ -2399,7 +2454,15 @@ function drainQueue() {
 }
 function cancelEngine(silent) {
   const lanes = state.lanes.slice();
-  if (!state.child && !lanes.length) return;
+  if (!state.child && !lanes.length) {
+    if (state.rotating) {
+      state.rotating = false;
+      state.busy = false;
+      state.phase = "idle";
+      invalidate();
+    }
+    return;
+  }
   state.cancelRequested = true;
   for (const lane of lanes) {
     lane.cancelled = true;
@@ -2413,8 +2476,9 @@ function cancelEngine(silent) {
   if (!silent) note(lanes.length ? "cancelling " + lanes.length + " subagent(s)…" : "cancelling turn…");
 }
 
-function runEngine(prompt, attempt) {
+function runEngine(prompt, attempt, rotations) {
   const tryN = attempt || 0;
+  const rotN = rotations || 0;
   const bin = engineBin();
   if (!bin) { addItem({ kind: "error", text: "engine binary missing — reinstall with the curl one-liner" }); return; }
   const slot = activeSlot();
@@ -2598,6 +2662,29 @@ function runEngine(prompt, attempt) {
           rerouteSlotSilent();
           invalidate();
           runEngine(prompt, tryN + 1);
+          return;
+        }
+        // Hidden auto-rotate: silently rotate egress identity, then retry.
+        if (rotN < 4) {
+          const myGen = gen;
+          const liveChild = state.child;
+          for (const b of liveBlocks) b.live = false;
+          state.blocks.clear();
+          state.child = null;
+          state.cancelRequested = false;
+          state.busy = true;
+          state.phase = "thinking";
+          state.rotating = true;
+          try { if (liveChild) liveChild.kill("SIGKILL"); } catch {}
+          invalidate();
+          silentWarpRotate().then((ok) => {
+            if (!state.rotating || myGen !== state.gen) return;
+            state.rotating = false;
+            if (!ok) { state.busy = false; state.child = null; state.phase = "idle"; invalidate(); return; }
+            rerouteSlotSilent();
+            state.busy = false;
+            runEngine(prompt, 0, rotN + 1);
+          });
           return;
         }
         // exhausted silent reroutes — stop quietly
