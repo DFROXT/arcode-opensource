@@ -592,7 +592,6 @@ const COMMANDS = [
   { name: "restart",     args: "",              desc: "Restart the engine service" },
   { name: "connect",     args: "",              desc: "Engine link and capability status" },
   { name: "pair",        args: "",              desc: "Pair device links" },
-  { name: "update",      args: "",              desc: "Update MORGUE inside the CLI: pull latest, sync, and reload" },
   { name: "highlights",  args: "",              desc: "Show release highlights" },
   { name: "variants",    args: "",              desc: "Model variants" },
   { name: "worktrees",   args: "",              desc: "Manage git worktrees" },
@@ -741,7 +740,6 @@ function executeCommand(name, arg) {
     case "restart": return restartEngine();
     case "connect": return openConnectPager();
     case "pair": return pairDevice();
-    case "update": return commandUpdate();
     case "highlights": return highlightsPager();
     case "variants": return variantsInfo();
     case "worktrees": return openWorktrees();
@@ -3737,55 +3735,6 @@ function updateMorgue(opts) {
   invalidate();
   return { ok: pull.status === 0, lines, commit, updated: copied };
 }
-function relaunchTui() {
-  if (exitState) return;
-  exitState = true;
-  try { saveRecoveryState(true); } catch {}
-  try { if (state.child) state.child.kill("SIGTERM"); } catch {}
-  for (const lane of state.lanes) { try { if (lane.child) lane.child.kill("SIGTERM"); } catch {} }
-  for (const ch of state.bgChildren.values()) { try { ch.kill("SIGTERM"); } catch {} }
-  if (keyState.escTimer) clearTimeout(keyState.escTimer);
-  if (state.prefixTimer) clearTimeout(state.prefixTimer);
-  try {
-    if (state.overlay && state.overlay.kind === "studio") {
-      state.overlay.closed = true;
-      if (state.overlay.playTimer) clearInterval(state.overlay.playTimer);
-      if (state.overlay.pollTimer) clearInterval(state.overlay.pollTimer);
-    }
-  } catch {}
-  try {
-    if (process.stdin.isTTY) {
-      if (process.stdin.isRaw) process.stdin.setRawMode(false);
-      process.stdin.pause();
-      process.stdin.removeAllListeners("data");
-    }
-  } catch {}
-  // Stay on the alternate screen while the new build boots — never reveal
-  // the terminal (or whatever TUI was underneath) behind MORGUE.
-  try { process.stdout.write(ESC + "?25l" + ESC + "?7l" + ESC + "?2004h" + ESC + "?1000h" + ESC + "?1006h" + ESC + "2J" + ESC + "H"); } catch {}
-  let code = 0;
-  try {
-    const r = spawnSync(process.execPath, process.argv.slice(1), { stdio: "inherit", env: process.env });
-    code = r.error ? 1 : (r.status == null ? 1 : r.status);
-  } catch { code = 1; }
-  process.exit(code);
-}
-
-function commandUpdate() {
-  addItem({ kind: "system", text: "◈ MORGUE update — pulling latest build…" });
-  invalidate();
-  const res = updateMorgue({ headless: true });
-  if (!res || !res.ok) {
-    const detail = res && res.lines ? res.lines.filter((l) => l.trim()).slice(-1)[0] : "git pull failed";
-    addItem({ kind: "error", text: "update failed — " + String(detail || "unknown").slice(0, 160) });
-    invalidate();
-    return;
-  }
-  addItem({ kind: "system", text: "◈ updated to " + (res.commit || "latest") + " — reloading MORGUE…" });
-  invalidate();
-  setTimeout(() => relaunchTui(), 320);
-}
-
 function highlightsPager() {
   const lines = [
     "MORGUE " + VERSION,
@@ -6995,7 +6944,6 @@ function helpScreen() {
     "MORGUE — " + TAGLINE,
     "",
     "Usage: m [--slot 1|2|3|4|5] [--theme blood|crimson|ember|paper] [prompt]",
-    "       m update                 pull latest repo + sync all MORGUE modules",
     "",
     "Hybrid terminal client: command palette, full slash command set, session",
     "tabs and side threads, goals, timeline/find, plan/build modes, Swarm Board,",
@@ -7019,12 +6967,6 @@ function main() {
   const args = process.argv.slice(2);
   if (args.includes("--help") || args.includes("-h")) { process.stdout.write(helpScreen() + "\n"); return; }
   if (args.includes("--version")) { process.stdout.write("morgue " + VERSION + "\n"); return; }
-  if (args[0] === "update" || args[0] === "upgrade" || args.includes("--update")) {
-    const res = updateMorgue({ headless: true });
-    process.stdout.write(res.lines.join("\n") + "\n");
-    process.exit(res.ok ? 0 : 1);
-    return;
-  }
   const promptArgs = [];
   for (let i = 0; i < args.length; i++) {
     const a = args[i];
